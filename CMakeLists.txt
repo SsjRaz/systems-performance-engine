@@ -9,6 +9,7 @@ if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
 endif()
 
 option(SPE_ENABLE_SANITIZERS "Enable AddressSanitizer and UndefinedBehaviorSanitizer" OFF)
+option(SPE_TEST_COMPOSE "Run the real Docker Compose, Spring Boot and PostgreSQL integration suite" OFF)
 find_package(CURL 7.85 REQUIRED)
 
 add_library(spe_options INTERFACE)
@@ -60,8 +61,9 @@ target_link_libraries(spe_comparison PUBLIC spe_core)
 add_executable(spe src/main.cpp)
 target_link_libraries(spe PRIVATE spe_comparison)
 # Keep the local study driver with its native engine when the executable moves.
-set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS scripts/study.py)
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS scripts/study.py scripts/study_compose.py)
 file(READ "${PROJECT_SOURCE_DIR}/scripts/study.py" SPE_STUDY_SCRIPT)
+file(READ "${PROJECT_SOURCE_DIR}/scripts/study_compose.py" SPE_STUDY_COMPOSE)
 configure_file(src/study_script.hpp.in generated/spe/study_script.hpp @ONLY)
 target_include_directories(spe PRIVATE "${PROJECT_BINARY_DIR}/generated")
 
@@ -75,6 +77,13 @@ if(BUILD_TESTING)
     add_test(NAME git_revision_study COMMAND "${Python3_EXECUTABLE}"
         "${PROJECT_SOURCE_DIR}/tests/study.py" --engine "$<TARGET_FILE:spe>")
     set_tests_properties(git_revision_study PROPERTIES TIMEOUT 180 LABELS "comparison;network;integration")
+    add_test(NAME compose_model COMMAND "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/tests/compose_model.py")
+    if(SPE_TEST_COMPOSE)
+        add_test(NAME compose_postgres_study COMMAND "${Python3_EXECUTABLE}"
+            "${PROJECT_SOURCE_DIR}/tests/compose_study.py" --engine "$<TARGET_FILE:spe>"
+            --artifacts "${PROJECT_BINARY_DIR}/test-results/compose")
+        set_tests_properties(compose_postgres_study PROPERTIES TIMEOUT 1500 RUN_SERIAL TRUE LABELS "compose;integration")
+    endif()
     add_test(NAME integration COMMAND "${Python3_EXECUTABLE}"
         "${PROJECT_SOURCE_DIR}/tests/run_suite.py" --suite integration --engine "$<TARGET_FILE:spe>"
         --artifacts "${PROJECT_BINARY_DIR}/test-results/managed")

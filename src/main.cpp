@@ -31,7 +31,7 @@ extern "C" void on_signal(int signal) { received_signal = signal; }
     if (::prctl(PR_SET_CHILD_SUBREAPER, 1L, 0L, 0L, 0L) != 0)
         throw std::system_error(errno, std::generic_category(), "cannot supervise study descendants");
 #endif
-    std::vector<const char*> command{"python3", "-I", "-c", spe::study_script, argv[0]};
+    std::vector<const char*> command{"python3", "-I", "-c", spe::study_script, spe::study_compose, argv[0]};
     command.insert(command.end(), argv + 2, argv + argc);
     command.push_back(nullptr);
     // POSIX exec leaves the argument strings untouched.
