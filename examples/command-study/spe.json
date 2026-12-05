@@ -1,0 +1,31 @@
+{
+  "schema_version": 1,
+  "workload_id": "sorted-key-membership",
+  "build": [
+    [
+      "c++",
+      "-O2",
+      "-std=c++17",
+      "lookup.cpp",
+      "-o",
+      "lookup"
+    ]
+  ],
+  "command": {
+    "argv": [
+      "./lookup"
+    ],
+    "stdin": "queries.txt",
+    "stdin_sha256": "dba9aafa8a688545a40e45bd8e0f472abb19801b3275bb6875d7bf9ae06f3fd6",
+    "stdout_sha256": "376bae6aa5db231159d4611006c930feb1e01f72677a6ba2aff46380fb12a492",
+    "work_units": 60000,
+    "unit": "lookups"
+  },
+  "measurement": {
+    "pairs": 6,
+    "seed": 581,
+    "timeout_ms": 5000,
+    "metric": "elapsed_ms",
+    "meaningful_change_percent": 35
+  }
+}
