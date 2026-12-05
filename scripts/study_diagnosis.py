@@ -1,9 +1,11 @@
 """Collect and compare evidence from fresh, instrumented PostgreSQL study instances."""
 
 from collections import Counter, defaultdict
+import base64
 import hashlib
 import json
 import re
+import secrets
 import statistics
 import time
 
@@ -104,6 +106,8 @@ class PostgresDiagnosis:
             raise UnsupportedDiagnosis(
                 "the PostgreSQL adapter requires the image's standard server startup"
             )
+        log_dir = f"/run/{self.backend.prefix}-pglog"
+        db["tmpfs"] = [log_dir + ":rw,noexec,nosuid,nodev,size=8m,mode=1777"]
         settings = {
             "shared_preload_libraries": "pg_stat_statements,auto_explain",
             "compute_query_id": "on",
@@ -115,7 +119,7 @@ class PostgresDiagnosis:
             "auto_explain.log_analyze": "off",
             "logging_collector": "on",
             "log_destination": "jsonlog",
-            "log_directory": "spe_diagnostic_log",
+            "log_directory": log_dir,
             "log_filename": "capture.log",
             "log_rotation_age": "0",
             "log_rotation_size": "0",
@@ -134,6 +138,33 @@ class PostgresDiagnosis:
         return self.backend.command(
             [*args, "-c", sql], log, operation=operation, capture=True, timeout=20
         )
+
+    def log_bytes(self, cid, log, start, end):
+        if not 0 <= end - start <= MAX_LOG_BYTES:
+            raise InsufficientEvidence("PostgreSQL plan log exceeded the bounded diagnostic window")
+        sql = f"SELECT encode(pg_read_binary_file(pg_current_logfile('jsonlog'), {start}, {end - start}), 'base64')"
+        return base64.b64decode(self.query(cid, sql, log))
+
+    def log_mark(self, cid, log):
+        # Cursor positions alone can race the asynchronous collector. Read back a unique
+        # server-emitted record before accepting either edge of a completed capture.
+        offset = int(self.query(cid, LOG_POSITION, log))
+        marker = "spe-" + secrets.token_hex(16)
+        self.query(cid, f"DO $$ BEGIN RAISE LOG '{marker}'; END $$", log)
+        deadline = time.monotonic() + 3
+        while time.monotonic() < deadline:
+            end = int(self.query(cid, LOG_POSITION, log))
+            position = offset
+            for line in self.log_bytes(cid, log, offset, end).splitlines(keepends=True):
+                position += len(line)
+                if (
+                    marker.encode() in line
+                    and line.endswith(b"\n")
+                    and json.loads(line).get("message") == marker
+                ):
+                    return position
+            time.sleep(0.05)
+        raise InsufficientEvidence("PostgreSQL did not flush the diagnostic log marker")
 
     def before(self, row, cid, log):
         version = int(
@@ -156,7 +187,7 @@ class PostgresDiagnosis:
             cid, "SELECT public.pg_stat_statements_reset()", log, "reset owned statement counters"
         )
         reset = self.query(cid, "SELECT stats_reset FROM public.pg_stat_statements_info", log)
-        return int(self.query(cid, LOG_POSITION, log)), reset
+        return self.log_mark(cid, log), reset
 
     def after(self, row, cid, log, cursor):
         start, reset = cursor
@@ -178,48 +209,27 @@ class PostgresDiagnosis:
             raise InsufficientEvidence(
                 "no top-level database statements completed in the diagnostic window"
             )
-        # The logging collector is asynchronous. Wait for complete JSON records for the
-        # exact statement call counts, without ever repeating a workload operation.
-        deadline = time.monotonic() + 3
-        while True:
-            end = int(self.query(cid, LOG_POSITION, log))
-            if not 0 <= end - start <= MAX_LOG_BYTES:
-                raise InsufficientEvidence("PostgreSQL plan log exceeded the bounded diagnostic window")
-            raw = self.query(
-                cid, f"SELECT pg_read_file(pg_current_logfile('jsonlog'), {start}, {end - start})", log
-            )
-            variants = defaultdict(Counter)
-            observed = Counter()
-            for line in raw.splitlines():
-                if not line:
-                    continue
-                try:
-                    event = json.loads(line)
-                except json.JSONDecodeError:
-                    continue  # A partially flushed line cannot satisfy reconciliation.
-                if event.get("dbname") != self.backend.settings["dbname"] or "query_id" not in event:
-                    continue
-                duration, marker, body = event.get("message", "").partition("  plan:\n")
-                if (
-                    marker
-                    and re.fullmatch(r"duration: [\d.]+ ms", duration)
-                    and event.get("backend_type") == "client backend"
-                ):
-                    # jsonlog can print an unsigned ID. Export the signed bigint that a
-                    # developer can look up directly in pg_stat_statements.queryid.
-                    raw_id = event["query_id"]
-                    qid = str(raw_id - (1 << 64) if raw_id >= 1 << 63 else raw_id)
-                    if qid in counters:
-                        shape = plan_shape(json.loads(body)["Plan"])
-                        variants[qid][json.dumps(shape, sort_keys=True)] += 1
-                        observed[qid] += 1
-            if observed == counts:
-                break
-            if time.monotonic() >= deadline:
-                raise InsufficientEvidence(
-                    "logged plans did not reconcile with statement execution counts"
-                )
-            time.sleep(0.1)
+        raw = self.log_bytes(cid, log, start, self.log_mark(cid, log))
+        variants = defaultdict(Counter)
+        observed = Counter()
+        for line in raw.splitlines():
+            event = json.loads(line)
+            if event.get("dbname") != self.backend.settings["dbname"] or "query_id" not in event:
+                continue
+            duration, marker, body = event.get("message", "").partition("  plan:\n")
+            if (
+                marker
+                and re.fullmatch(r"duration: [\d.]+ ms", duration)
+                and event.get("backend_type") == "client backend"
+            ):
+                # jsonlog can print an unsigned ID. Export the bigint used by pg_stat_statements.
+                raw_id = event["query_id"]
+                qid = str(raw_id - (1 << 64) if raw_id >= 1 << 63 else raw_id)
+                shape = plan_shape(json.loads(body)["Plan"])
+                variants[qid][json.dumps(shape, sort_keys=True)] += 1
+                observed[qid] += 1
+        if observed != counts:
+            raise InsufficientEvidence("logged plans did not reconcile with statement execution counts")
 
         self.windows[row["instance"]] = {
             "revision": row["revision"],
