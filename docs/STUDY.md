@@ -126,7 +126,7 @@ The PostgreSQL 16 adapter requires the standard server entrypoint, bundled `pg_s
 
 Queries can change IDs across revisions. SPE compares the combined statement cost for the same set of schema-qualified relations in both arms and identifies a suspect only when execution time rises in both pairs. Concurrent queries and background activity can contribute. An observed scan change gives a developer a query to investigate. Confirm its causal effect with an index or query change and a fresh unprofiled study.
 
-Capture supports up to 1,000 requests, 256 distinct statements and 2 MiB of plan log per diagnostic window. Incomplete plan counts, evicted statistics or insufficient evidence withhold a suspect. A failed replay or teardown returns a failure and preserves the primary report. Command studies retain their command measurements. The existing native CPU collector requires compatible binary identities and application receipts. [Differential CPU profiling](../benchmarks/cpu-profile/README.md)
+Capture supports up to 1,000 requests, 256 distinct statements and 2 MiB of plan log per diagnostic window. Raw server logs live on an 8 MiB memory-backed mount in the owned database container. SPE checks that PostgreSQL flushed the opening and closing markers and matches each plan count to its signed `pg_stat_statements.queryid`. Incomplete captures or evicted statistics withhold a suspect. A failed replay or teardown returns a failure and preserves the primary report. Command studies retain their command measurements. The existing native CPU collector requires compatible binary identities and application receipts. [Differential CPU profiling](../benchmarks/cpu-profile/README.md)
 
 ## Configure your application
 
