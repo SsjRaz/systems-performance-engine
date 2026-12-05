@@ -162,7 +162,7 @@ class ComposeStudy(ExitStack):
     def remove_tag(self, tag, revision):
         with (self.output / f"build-{revision}.log").open("ab") as log:
             if self.command(["image", "ls", "-q", tag], log, capture=True, cleanup=True):
-                self.command(["image", "rm", tag], log, cleanup=True)
+                self.command(["image", "rm", "--no-prune", tag], log, cleanup=True)
             self.ledger["revisions"][revision]["tag_cleaned"] = True
             self.save()
 

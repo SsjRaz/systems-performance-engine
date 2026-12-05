@@ -233,6 +233,9 @@ class ComposeIntegration(unittest.TestCase):
     def test_dataset_drift(self):
         bad = self.variant("db/verify.sql", "SELECT clock_timestamp();\n")
         self.assertIn("contents changed during measurement", self.invoke(bad, bad, 1))
+        self.assertFalse((self.out / "pair-001-baseline.json").exists())
+        partial = self.read("pair-001-baseline.partial.json")
+        self.assertEqual(partial["counts"]["successes"], self.config["measurement"]["requests"])
         self.assertFalse((self.out / "report.json").exists())
 
     def test_database_readiness(self):

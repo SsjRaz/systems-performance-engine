@@ -407,6 +407,10 @@ def local_instance(cfg, work, checkout, port, _name, log, ready):
 def measure(engine, checkout, work, output, row, cfg, port, policy, stage, instance):
     name = row["instance"]
     settings = cfg["measurement"]
+    result = output / row["result"]
+    # The native engine finishes before Compose validates the live database and
+    # container identities. Only publish an analyzer input after that scope exits.
+    native_output = result.with_suffix(".partial.json") if "compose" in cfg else result
     stage(f"{name} startup ({name}.log)")
     with (
         (output / (name + ".log")).open("xb") as log,
@@ -415,17 +419,18 @@ def measure(engine, checkout, work, output, row, cfg, port, policy, stage, insta
         ) as (server, origin),
     ):
         stage(f"{name} measurement ({name}.log)")
-        result = output / row["result"]
-        argv = [engine, origin + cfg["endpoint"], "--verify-response", policy, "--json", result]
+        argv = [engine, origin + cfg["endpoint"], "--verify-response", policy, "--json", native_output]
         for key in ("requests", "concurrency", "timeout_ms"):
             argv.extend(["--" + key.replace("_", "-"), str(settings[key])])
         budget = 5 + (settings["requests"] + 1) * settings["timeout_ms"] / 1000
         code = run(argv, work, budget, stdout=log, server=server)
         if code == 3:
-            failure = json.loads(result.read_text())["verification"]["failure"]
+            failure = json.loads(native_output.read_text())["verification"]["failure"]
             raise StudyError(failure or "incomplete native measurement", 3)
         if code:
             raise StudyError(f"native measurement exited with status {code}", 2 if code == 2 else 1)
+    if native_output != result:
+        native_output.replace(result)
 
 
 def study(args, engine, cfg, output):
