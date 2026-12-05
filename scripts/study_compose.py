@@ -90,6 +90,31 @@ def disposable_model(model, project, checkout, settings):
             raise ValueError("only project networks with optional aliases are supported")
     if settings.get("verify_spring_datasource"):
         env = model["services"][app].get("environment") or {}
+
+        for key in env:
+            # Spring's relaxed binding accepts dots, dashes and underscores.
+            name = re.sub(r"[^A-Z0-9]", "", key.upper())
+            secondary = name.startswith("SPRINGDATASOURCE") and (
+                name.endswith(("URL", "JNDINAME", "DATASOURCECLASSNAME"))
+                or "DATASOURCEPROPERTIES" in name
+            )
+            if key != "SPRING_DATASOURCE_URL" and (
+                secondary or name in {"SPRINGAPPLICATIONJSON", "SPRINGR2DBCURL"}
+            ):
+                raise ValueError(
+                    "alternate Spring datasource settings need a reviewed manual configuration"
+                )
+        app_options = model["services"][app]
+        startup = [app_options.get("command"), app_options.get("entrypoint")]
+        startup.extend(
+            env.get(k) for k in ("JAVA_TOOL_OPTIONS", "JDK_JAVA_OPTIONS", "_JAVA_OPTIONS", "JAVA_OPTS")
+        )
+        if re.search(
+            r"jdbc:|spring[._-](?:datasource|r2dbc|application[._-]json)", json.dumps(startup), re.I
+        ):
+            raise ValueError(
+                "datasource overrides in startup options need a reviewed manual configuration"
+            )
         url = env.get("SPRING_DATASOURCE_URL", "")
         if not isinstance(url, str) or not re.fullmatch(
             rf"jdbc:postgresql://{re.escape(db)}(?::[0-9]+)?/{re.escape(settings['dbname'])}",

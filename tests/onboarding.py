@@ -127,6 +127,13 @@ class Onboarding(unittest.TestCase):
         original = manifest.read_text()
         manifest.write_text(original.replace("jdbc:postgresql://db:", "jdbc:postgresql://outside:"))
         self.assertIn("disposable PostgreSQL", self.cli(*args, ok=False))
+        manifest.write_text(
+            original.replace(
+                "      SPRING_DATASOURCE_USERNAME:",
+                "      SPRING_APPLICATION_JSON: '{}'\n      SPRING_DATASOURCE_USERNAME:",
+            )
+        )
+        self.assertIn("alternate Spring datasource", self.cli(*args, ok=False))
         manifest.write_text(original.replace("    build: .", "    build: .\n    container_name: shared"))
         self.assertIn("unsupported", self.cli(*args, ok=False))
         manifest.write_text(original)
