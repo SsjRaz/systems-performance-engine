@@ -4,6 +4,7 @@ import argparse
 from contextlib import contextmanager, ExitStack
 from functools import partial
 import json
+import math
 import os
 from pathlib import Path
 import random
@@ -18,7 +19,8 @@ import sys
 import tempfile
 import time
 
-from study_compose import ComposeStudy
+from study_compose import ComposeStudy, checked_path
+import onboarding
 
 
 class StudyError(Exception):
@@ -67,7 +69,8 @@ def route(path):
 def load_config(path):
     with os.fdopen(os.open(path, os.O_RDONLY | os.O_NONBLOCK), "rb") as stream:
         require(
-            stat.S_ISREG(os.fstat(stream.fileno()).st_mode), "configuration must be a regular JSON file"
+            stat.S_ISREG(os.fstat(stream.fileno()).st_mode),
+            "configuration must be a regular JSON file",
         )
         raw = stream.read(65537)
     require(len(raw) <= 65536, "configuration exceeds 64 KiB")
@@ -75,6 +78,10 @@ def load_config(path):
         cfg = json.loads(raw, object_pairs_hook=unique_keys)
     except (ValueError, RecursionError) as error:
         raise StudyError("invalid study configuration JSON", 2) from error
+    return validate_config(cfg)
+
+
+def validate_config(cfg):
     compose = isinstance(cfg, dict) and "compose" in cfg
     fields(
         cfg,
@@ -86,7 +93,12 @@ def load_config(path):
             "endpoint",
             "expected_response",
         ),
-        ("measurement", "build_timeout_s", "port"),
+        (
+            "measurement",
+            "build_timeout_s",
+            "port",
+            *(() if compose else ("working_directory",)),
+        ),
     )
     integer(cfg, "schema_version", 1, 1)
     require(
@@ -99,7 +111,11 @@ def load_config(path):
         fields(
             backend,
             ("file", "app", "database", "app_port", "seed_sql", "verify_sql"),
-            ("user", "dbname"),
+            ("user", "dbname", "verify_spring_datasource"),
+        )
+        require(
+            type(backend.get("verify_spring_datasource", False)) is bool,
+            "expected a boolean datasource guard",
         )
         integer(backend, "app_port", 1, 65535)
         backend.setdefault("user", "postgres")
@@ -111,7 +127,8 @@ def load_config(path):
                 f"invalid Compose {key}",
             )
         require(
-            backend["app"] != backend["database"], "application and database must be separate services"
+            backend["app"] != backend["database"],
+            "application and database must be separate services",
         )
         for key in ("file", "seed_sql", "verify_sql"):
             value = backend[key]
@@ -124,6 +141,15 @@ def load_config(path):
                 f"{key} must be a checkout-relative path",
             )
     else:
+        directory = cfg.get("working_directory", ".")
+        require(
+            isinstance(directory, str)
+            and directory
+            and "\0" not in directory
+            and not Path(directory).is_absolute()
+            and ".." not in Path(directory).parts,
+            "working_directory must be checkout-relative",
+        )
         require(isinstance(cfg["build"], list), "build must be a list of commands")
         for cmd in [*cfg["build"], cfg["start"]]:
             require(
@@ -148,6 +174,26 @@ def load_config(path):
         isinstance(rule, dict) and set(rule) in ({"fields"}, {"sha256"}),
         "expected_response requires one native fields or sha256 rule",
     )
+    if "sha256" in rule:
+        require(
+            isinstance(rule["sha256"], str) and re.fullmatch(r"[0-9a-f]{64}", rule["sha256"]),
+            "expected_response needs a lowercase SHA-256 digest",
+        )
+    else:
+        values = rule["fields"]
+        require(
+            isinstance(values, dict) and 1 <= len(values) <= 16,
+            "expected_response needs 1..16 JSON pointer assertions",
+        )
+        for pointer, value in values.items():
+            require(
+                len(pointer.encode()) <= 256
+                and (not pointer or pointer.startswith("/"))
+                and not re.search(r"~(?![01])", pointer)
+                and (value is None or type(value) in (bool, int, float, str))
+                and (type(value) is not float or math.isfinite(value)),
+                "invalid expected_response pointer or scalar",
+            )
     measure = cfg.setdefault("measurement", {})
     defaults = dict(
         pairs=8,
@@ -282,7 +328,7 @@ def git(cwd, *args):
     )
     with tempfile.TemporaryFile() as output:
         code = run(
-            ["git", "-c", "core.hooksPath=" + os.devnull, "-c", "maintenance.auto=false", *args],
+            ["git", "-c", "core.hooksPath=" + os.devnull, "-c", "core.fsmonitor=false", "-c", "maintenance.auto=false", *args],
             cwd,
             600,
             env=env,
@@ -327,8 +373,17 @@ def make_plan(cfg, revisions):
 
 
 def local_build(cfg, checkout, stream):
+    checkout = checked_path(checkout, cfg.get("working_directory", "."), directory=True)
+    if "{boot_jar}" in cfg.get("start", []):
+        onboarding.check_local_spring(checkout)
     for command in cfg["build"]:
-        code = run(command, checkout, cfg["build_timeout_s"], stdout=stream, env=checkout_environment())
+        code = run(
+            command,
+            checkout,
+            cfg["build_timeout_s"],
+            stdout=stream,
+            env=checkout_environment(),
+        )
         if code:
             raise StudyError(f"build command exited with status {code}")
 
@@ -391,11 +446,33 @@ def wait_ready(engine, server, origin, ready, work):
 @contextmanager
 def local_instance(cfg, work, checkout, port, _name, log, ready):
     origin = f"http://127.0.0.1:{port}"
+    checkout = checked_path(checkout, cfg.get("working_directory", "."), directory=True)
     command = [arg.replace("{port}", str(port)) for arg in cfg["start"]]
     with tempfile.TemporaryDirectory(dir=work) as instance:
         env = dict(
-            checkout_environment(), SPE_PORT=str(port), SPE_INSTANCE_DIR=instance, TMPDIR=instance
+            checkout_environment(),
+            SPE_PORT=str(port),
+            SPE_INSTANCE_DIR=instance,
+            TMPDIR=instance,
         )
+        if "{boot_jar}" in command:
+            command[command.index("{boot_jar}")] = str(onboarding.boot_jar(checkout))
+            # Spring and Java accept configuration from inherited environment variables.
+            env = {
+                key: env[key]
+                for key in (
+                    "PATH",
+                    "LANG",
+                    "LC_ALL",
+                    "TZ",
+                    "JAVA_HOME",
+                    "SPE_PORT",
+                    "SPE_INSTANCE_DIR",
+                    "TMPDIR",
+                )
+                if key in env
+            }
+            env["HOME"] = instance
         available_port(port)
         with process(command, checkout, env=env, stdout=log) as server:
             ready(server, origin)
@@ -510,6 +587,13 @@ def study(args, engine, cfg, output):
 
 
 def main():
+    action = sys.argv.pop(2)
+    if action in ("init", "doctor"):
+        try:
+            return onboarding.cli(action, sys.argv[2:], git, validate_config, load_config)
+        except (StudyError, ValueError, OSError, RuntimeError) as error:
+            print(f"spe {action}: {error}", file=sys.stderr)
+            return 2
     parser = argparse.ArgumentParser(
         prog="spe study",
         description="Compare two trusted local Git revisions with paired GET workloads.",
@@ -518,7 +602,9 @@ def main():
     parser.add_argument("--candidate", required=True, metavar="REV")
     parser.add_argument("--config", required=True, type=Path, help="explicit trusted JSON configuration")
     parser.add_argument(
-        "--output", type=Path, help="new results directory (default: unique directory in system temp)"
+        "--output",
+        type=Path,
+        help="new results directory (default: unique directory in system temp)",
     )
     args = parser.parse_args(sys.argv[2:])
     try:

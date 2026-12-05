@@ -42,7 +42,7 @@ jobs:
       - name: Install dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install --yes --no-install-recommends cmake make g++-13 libcurl4-openssl-dev libssl-dev openssl python3
+          sudo apt-get install --yes --no-install-recommends cmake make g++-13 libcurl4-openssl-dev libssl-dev openssl python3 python3-yaml
       - name: Record environment
         run: |
           mkdir -p "$BUILD_DIR"
@@ -65,7 +65,7 @@ jobs:
       - name: Build
         run: /usr/bin/cmake --build "$BUILD_DIR" --parallel 2 2>&1 | tee "$BUILD_DIR/build.log"
       - name: Run unit and real HTTP integration tests
-        run: /usr/bin/ctest --test-dir "$BUILD_DIR" --output-on-failure 2>&1 | tee "$BUILD_DIR/ctest.log"
+        run: PATH="/usr/bin:$PATH" /usr/bin/ctest --test-dir "$BUILD_DIR" --output-on-failure 2>&1 | tee "$BUILD_DIR/ctest.log"
       - name: Retain test evidence
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

@@ -4,6 +4,7 @@ from contextlib import contextmanager, ExitStack
 import hashlib
 import json
 import os
+import re
 from pathlib import Path
 import secrets
 import tempfile
@@ -17,6 +18,23 @@ def checked_path(checkout, path, *, directory=False):
     ):
         raise ValueError("Compose build inputs, SQL and configuration must exist inside the checkout")
     return resolved
+
+
+def source_model_args(checkout, path, project):
+    source = checked_path(checkout, path)
+    args = [
+        "compose",
+        "-p",
+        project,
+        "--project-directory",
+        str(source.parent),
+        "-f",
+        str(source),
+    ]
+    dotenv = source.parent / ".env"
+    if dotenv.exists():
+        args += ["--env-file", str(checked_path(checkout, dotenv))]
+    return args + ["config", "--format", "json"]
 
 
 def disposable_model(model, project, checkout, settings):
@@ -70,6 +88,16 @@ def disposable_model(model, project, checkout, settings):
             options and set(options) - {"aliases"} for options in service.get("networks", {}).values()
         ):
             raise ValueError("only project networks with optional aliases are supported")
+    if settings.get("verify_spring_datasource"):
+        env = model["services"][app].get("environment") or {}
+        url = env.get("SPRING_DATASOURCE_URL", "")
+        if not isinstance(url, str) or not re.fullmatch(
+            rf"jdbc:postgresql://{re.escape(db)}(?::[0-9]+)?/{re.escape(settings['dbname'])}",
+            url,
+        ):
+            raise ValueError(
+                "Spring datasource must target the selected disposable PostgreSQL service and database"
+            )
     database = model["services"][db]
     check = database.get("healthcheck") or {}
     if not check.get("test") or check.get("disable") or check["test"][0] == "NONE":
@@ -79,7 +107,12 @@ def disposable_model(model, project, checkout, settings):
     if database.get("depends_on"):
         raise ValueError("the database must start independently of the application")
     build = model["services"][app].get("build")
-    if not isinstance(build, dict) or set(build) - {"context", "dockerfile", "args", "target"}:
+    if not isinstance(build, dict) or set(build) - {
+        "context",
+        "dockerfile",
+        "args",
+        "target",
+    }:
         raise ValueError("the application needs a local Compose build context and Dockerfile")
     context = checked_path(checkout, build["context"], directory=True)
     checked_path(checkout, context / build.get("dockerfile", "Dockerfile"))
@@ -172,30 +205,35 @@ class ComposeStudy(ExitStack):
         cfg = self.settings
         revision = checkout.name
         seed, verifier = (checked_path(checkout, cfg[k]) for k in ("seed_sql", "verify_sql"))
-        scripts = {"seed_sha256": file_digest(seed), "verify_sha256": file_digest(verifier)}
+        scripts = {
+            "seed_sha256": file_digest(seed),
+            "verify_sha256": file_digest(verifier),
+        }
         if scripts != self.ledger.setdefault("sql_inputs", scripts):
             raise ValueError("revisions have different seed or dataset verification SQL")
         self.inputs[revision] = (seed, verifier)
         if "docker_server" not in self.ledger:
             self.select_daemon(log)
             self.ledger["docker_server"] = self.command(
-                ["version", "--format", "{{.Server.Version}} {{.Server.Os}}/{{.Server.Arch}}"],
+                [
+                    "version",
+                    "--format",
+                    "{{.Server.Version}} {{.Server.Os}}/{{.Server.Arch}}",
+                ],
                 log,
                 capture=True,
             )
             self.ledger["compose_version"] = self.command(
-                ["compose", "version", "--short"], log, operation="docker compose version", capture=True
+                ["compose", "version", "--short"],
+                log,
+                operation="docker compose version",
+                capture=True,
             )
-        source = checked_path(checkout, cfg["file"])
         project = self.prefix + "-model"
-        read = ["compose", "-p", project, "--project-directory", str(source.parent), "-f", str(source)]
-        dotenv = source.parent / ".env"
-        if dotenv.exists():
-            read += ["--env-file", str(checked_path(checkout, dotenv))]
         model = disposable_model(
             json.loads(
                 self.command(
-                    [*read, "config", "--format", "json"],
+                    source_model_args(checkout, cfg["file"], project),
                     log,
                     operation="docker compose config",
                     capture=True,
@@ -208,7 +246,10 @@ class ComposeStudy(ExitStack):
         app, db = model["services"][cfg["app"]], model["services"][cfg["database"]]
         image = db["image"]
         missing = self.run(
-            ["docker", "image", "inspect", "--format", "{{.Id}}", image], self.work, 30, env=self.env
+            ["docker", "image", "inspect", "--format", "{{.Id}}", image],
+            self.work,
+            30,
+            env=self.env,
         )
         if missing:
             self.command(["pull", image], log, timeout=self.build_timeout)
@@ -241,7 +282,7 @@ class ComposeStudy(ExitStack):
             app_tag=tag,
             tag_cleaned=False,
             database_image=db["image"],
-            compose_file_sha256=file_digest(source),
+            compose_file_sha256=file_digest(checked_path(checkout, cfg["file"])),
             resolved_model_sha256=model_digest,
         )
         self.save()
