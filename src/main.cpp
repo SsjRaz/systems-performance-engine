@@ -32,7 +32,8 @@ extern "C" void on_signal(int signal) { received_signal = signal; }
         throw std::system_error(errno, std::generic_category(), "cannot supervise study descendants");
 #endif
     std::vector<const char*> command{"python3", "-I", "-c", spe::study_script, spe::study_compose,
-        spe::command_study, spe::onboarding, spe::study_diagnosis, argv[0], argv[1]};
+        spe::command_study, spe::onboarding, spe::study_diagnosis, spe::study_samples, spe::study_cpu,
+        argv[0], argv[1]};
     command.insert(command.end(), argv + 2, argv + argc);
     command.push_back(nullptr);
     // POSIX exec leaves the argument strings untouched.

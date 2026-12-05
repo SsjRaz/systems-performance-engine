@@ -10,6 +10,7 @@ endif()
 
 option(SPE_ENABLE_SANITIZERS "Enable AddressSanitizer and UndefinedBehaviorSanitizer" OFF)
 option(SPE_TEST_COMPOSE "Run the real Docker Compose, Spring Boot and PostgreSQL integration suite" OFF)
+option(SPE_TEST_NATIVE_CPU "Run live Linux x86-64 gperftools study integration" OFF)
 find_package(CURL 7.85 REQUIRED)
 
 add_library(spe_options INTERFACE)
@@ -61,7 +62,9 @@ target_link_libraries(spe_comparison PUBLIC spe_core)
 add_executable(spe src/main.cpp)
 target_link_libraries(spe PRIVATE spe_comparison)
 # Keep the local study driver with its native engine when the executable moves.
-set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS scripts/study.py scripts/study_compose.py scripts/onboarding.py scripts/study_command.py scripts/study_diagnosis.py)
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS scripts/study.py scripts/study_compose.py scripts/onboarding.py scripts/study_command.py scripts/study_diagnosis.py scripts/study_cpu.py scripts/study_samples.py)
+file(READ "${PROJECT_SOURCE_DIR}/scripts/study_samples.py" SPE_STUDY_SAMPLES)
+file(READ "${PROJECT_SOURCE_DIR}/scripts/study_cpu.py" SPE_STUDY_CPU)
 file(READ "${PROJECT_SOURCE_DIR}/scripts/study_diagnosis.py" SPE_STUDY_DIAGNOSIS)
 file(READ "${PROJECT_SOURCE_DIR}/scripts/study_command.py" SPE_STUDY_COMMAND)
 file(READ "${PROJECT_SOURCE_DIR}/scripts/onboarding.py" SPE_ONBOARDING)
@@ -117,6 +120,12 @@ if(BUILD_TESTING)
     add_test(NAME cpu_profile_comparison COMMAND "${Python3_EXECUTABLE}"
         "${PROJECT_SOURCE_DIR}/tests/profile_diff.py" --engine "$<TARGET_FILE:spe>")
     set_tests_properties(cpu_profile_comparison PROPERTIES TIMEOUT 120 LABELS "comparison;network;integration")
+    if(SPE_TEST_NATIVE_CPU)
+        add_test(NAME native_cpu_study COMMAND "${Python3_EXECUTABLE}"
+            "${PROJECT_SOURCE_DIR}/tests/native_cpu_study.py" --engine "$<TARGET_FILE:spe>"
+            --artifacts "${PROJECT_BINARY_DIR}/test-results/native-cpu")
+        set_tests_properties(native_cpu_study PROPERTIES TIMEOUT 360 RUN_SERIAL TRUE LABELS "comparison;network;integration")
+    endif()
     add_test(NAME paired_analysis COMMAND "${Python3_EXECUTABLE}"
         "${PROJECT_SOURCE_DIR}/tests/analysis.py" --engine "$<TARGET_FILE:spe>")
     set_tests_properties(paired_analysis PROPERTIES TIMEOUT 120 LABELS "comparison;network;integration")

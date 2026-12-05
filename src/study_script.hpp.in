@@ -1,13 +1,15 @@
 #pragma once
 
 namespace spe {
+inline constexpr char study_samples[] = R"spe_py(@SPE_STUDY_SAMPLES@)spe_py";
+inline constexpr char study_cpu[] = R"spe_py(@SPE_STUDY_CPU@)spe_py";
 inline constexpr char study_diagnosis[] = R"spe_py(@SPE_STUDY_DIAGNOSIS@)spe_py";
 inline constexpr char study_compose[] = R"spe_py(@SPE_STUDY_COMPOSE@)spe_py";
 inline constexpr char command_study[] = R"spe_py(@SPE_STUDY_COMMAND@)spe_py";
 inline constexpr char onboarding[] = R"spe_py(@SPE_ONBOARDING@)spe_py";
 // Install the bundled backend in isolated Python without adding a checkout to sys.path.
 inline constexpr char study_script[] = R"spe_py(import sys, types
-for _name in ("study_compose", "study_command", "onboarding", "study_diagnosis"):
+for _name in ("study_compose", "study_command", "onboarding", "study_diagnosis", "study_samples", "study_cpu"):
     _module = types.ModuleType(_name)
     sys.modules[_name] = _module
     exec(compile(sys.argv.pop(1), _name + ".py", "exec"), _module.__dict__)
