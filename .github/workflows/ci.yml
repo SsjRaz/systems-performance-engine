@@ -42,7 +42,7 @@ jobs:
       - name: Install dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install --yes --no-install-recommends cmake make g++-13 libcurl4-openssl-dev libssl-dev openssl python3 python3-yaml
+          sudo apt-get install --yes --no-install-recommends cmake make g++-13 libcurl4-openssl-dev libssl-dev openssl python3 python3-yaml libgoogle-perftools-dev binutils
       - name: Record environment
         run: |
           mkdir -p "$BUILD_DIR"
@@ -60,6 +60,7 @@ jobs:
             -DCMAKE_CXX_COMPILER=/usr/bin/g++-13 \
             -DPython3_EXECUTABLE=/usr/bin/python3 \
             -DSPE_TEST_COMPOSE=ON \
+            -DSPE_TEST_NATIVE_CPU=ON \
             -DSPE_ENABLE_SANITIZERS=${{ matrix.sanitizers }} \
             2>&1 | tee "$BUILD_DIR/configure.log"
       - name: Build
@@ -100,3 +101,4 @@ jobs:
             ${{ env.BUILD_DIR }}/test-results/compose/run-*/*/*.json
             ${{ env.BUILD_DIR }}/test-results/compose/run-*/*/diagnostics/*.json
             ${{ env.BUILD_DIR }}/test-results/compose/run-*/*/build-*.log
+            ${{ env.BUILD_DIR }}/test-results/native-cpu/*/native/**/*.json

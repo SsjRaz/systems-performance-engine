@@ -1,7 +1,7 @@
 """Local Git study orchestration, embedded in the spe executable by CMake."""
 
 import argparse
-from contextlib import contextmanager, ExitStack
+from contextlib import contextmanager, ExitStack, nullcontext
 from functools import partial
 import json
 import math
@@ -21,6 +21,7 @@ import time
 
 from study_compose import ComposeStudy, checked_path, file_digest
 from study_diagnosis import InsufficientEvidence, PostgresDiagnosis, UnsupportedDiagnosis
+from study_cpu import NativeCPU
 import onboarding
 from study_command import CommandStudy, contract
 
@@ -137,6 +138,7 @@ def validate_config(cfg):
             "build_timeout_s",
             *(() if command else ("port",)),
             *(() if compose else ("working_directory",)),
+            *(("native_cpu",) if not compose and not command else ()),
         ),
     )
     integer(cfg, "schema_version", 1, 1)
@@ -222,6 +224,23 @@ def validate_config(cfg):
             )
     if not command:
         validate_http(cfg)
+    if "native_cpu" in cfg:
+        cpu = cfg["native_cpu"]
+        fields(cpu, ("dataset_file", "receipt_suffix"))
+        path = cpu["dataset_file"]
+        require(
+            isinstance(path, str)
+            and path
+            and "\0" not in path
+            and not Path(path).is_absolute()
+            and ".." not in Path(path).parts,
+            "native_cpu dataset_file must be checkout-relative",
+        )
+        require(
+            isinstance(cpu["receipt_suffix"], str)
+            and re.fullmatch(r"[ -~]{1,256}", cpu["receipt_suffix"]),
+            "native_cpu receipt_suffix must be a single printable access-log line suffix",
+        )
     cfg.setdefault("build_timeout_s", 600)
     integer(cfg, "build_timeout_s", 1, 86400)
     measure = cfg.setdefault("measurement", {})
@@ -490,8 +509,9 @@ def wait_ready(engine, server, origin, ready, work):
 
 
 @contextmanager
-def local_instance(cfg, work, checkout, port, _name, log, ready):
+def local_instance(cfg, work, checkout, port, name, log, ready, *, monitor=None, observer=None):
     origin = f"http://127.0.0.1:{port}"
+    root = checkout
     checkout = checked_path(checkout, cfg.get("working_directory", "."), directory=True)
     command = [arg.replace("{port}", str(port)) for arg in cfg["start"]]
     with tempfile.TemporaryDirectory(dir=work) as instance:
@@ -520,14 +540,26 @@ def local_instance(cfg, work, checkout, port, _name, log, ready):
             }
             env["HOME"] = instance
         available_port(port)
-        with process(command, checkout, env=env, stdout=log) as server:
+        app_log = Path(instance) / "app.log"
+        if observer:
+            sampler = observer.sampler(Path(instance))
+            env.update(sampler.environment())
+        with (
+            app_log.open("xb") if observer else nullcontext(log) as destination,
+            process(command, checkout, env=env, stdout=destination) as server,
+        ):
             ready(server, origin)
-            yield server, origin
+            if monitor and not observer:
+                monitor.witness(root, checkout, server.pid)
+            with observer.window(sampler, root, server, app_log, name) if observer else nullcontext():
+                yield server, origin
+            if monitor and not observer:
+                monitor.witness(root, checkout, server.pid)
         # A foreground command must release its listener when its group stops.
         available_port(port)
 
 
-def measure(engine, checkout, work, output, row, cfg, port, policy, stage, instance):
+def measure(engine, checkout, work, output, row, cfg, port, policy, stage, instance, window_limit=None):
     name = row["instance"]
     settings = cfg["measurement"]
     result = output / row["result"]
@@ -546,6 +578,8 @@ def measure(engine, checkout, work, output, row, cfg, port, policy, stage, insta
         for key in ("requests", "concurrency", "timeout_ms"):
             argv.extend(["--" + key.replace("_", "-"), str(settings[key])])
         budget = 5 + (settings["requests"] + 1) * settings["timeout_ms"] / 1000
+        if window_limit:
+            budget = min(budget, window_limit)
         code = run(argv, work, budget, stdout=log, server=server)
         if code == 3:
             failure = json.loads(native_output.read_text())["verification"]["failure"]
@@ -556,7 +590,7 @@ def measure(engine, checkout, work, output, row, cfg, port, policy, stage, insta
         native_output.replace(result)
 
 
-def http_backend(engine, cfg, work, output, status, stage, resources):
+def http_backend(engine, cfg, work, output, status, stage, resources, diagnosing):
     policy = work / "policy.json"
     policy.touch(mode=0o600, exist_ok=False)
     with policy.open("w", encoding="utf-8") as stream:
@@ -576,11 +610,25 @@ def http_backend(engine, cfg, work, output, status, stage, resources):
         adapter = PostgresDiagnosis(backend)
     else:
         build = partial(local_build, cfg)
-        instance = partial(local_instance, cfg, work)
+        if diagnosing and "native_cpu" in cfg:
+            adapter = NativeCPU(engine, cfg, output, run, write_json)
+        instance = partial(local_instance, cfg, work, monitor=adapter)
 
     def sample(checkout, row, destination, progress, *, observer=None):
         launch = partial(instance, observer=observer) if observer else instance
-        measure(engine, checkout, work, destination, row, cfg, port, policy, progress, launch)
+        measure(
+            engine,
+            checkout,
+            work,
+            destination,
+            row,
+            cfg,
+            port,
+            policy,
+            progress,
+            launch,
+            getattr(observer, "max_window_s", None),
+        )
 
     return build, sample, adapter
 
@@ -622,7 +670,7 @@ def diagnose(cfg, output, checkouts, revisions, adapter, sample, stage):
                 reason = (
                     "Command workloads lack a compatible function-level capture contract."
                     if "command" in cfg
-                    else "Local HTTP studies lack the matched ELF, dataset and application receipt evidence required by profile-diff."
+                    else "For native Linux CPU diagnosis, configure native_cpu with a dataset_file and an existing access-log receipt_suffix. JVM sampling is unavailable."
                 )
                 raise UnsupportedDiagnosis(reason)
             adapter.validate(cfg)
@@ -707,7 +755,7 @@ def study(args, engine, cfg, output):
                 description = "Fresh command including process startup"
             else:
                 build, sample, adapter = http_backend(
-                    engine, cfg, work, output, status, stage, resources
+                    engine, cfg, work, output, status, stage, resources, args.diagnose
                 )
                 description = "GET " + cfg["endpoint"]
             stage("prepare isolated checkouts")
