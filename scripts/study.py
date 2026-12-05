@@ -254,7 +254,7 @@ def run(argv, cwd, timeout, *, server=None, cleanup=False, **options):
             alive(server)
             remaining = deadline - time.monotonic()
             if remaining <= 0:
-                raise StudyError("command timed out")
+                raise TimeoutError("command timed out")
             try:
                 code = child.wait(timeout=min(remaining, 0.1))
             except subprocess.TimeoutExpired:

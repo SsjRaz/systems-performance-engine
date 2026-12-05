@@ -3,7 +3,6 @@
 from contextlib import contextmanager, ExitStack
 import hashlib
 import json
-import math
 import os
 from pathlib import Path
 import secrets
@@ -104,7 +103,7 @@ class ComposeStudy(ExitStack):
         super().__init__()
         self.settings = cfg["compose"]
         self.build_timeout = cfg["build_timeout_s"]
-        self.ready_timeout = max(1, math.ceil(cfg["readiness"]["timeout_ms"] / 1000))
+        self.ready_timeout = cfg["readiness"]["timeout_ms"] / 1000
         self.work, self.output = work, output
         self.run, self.write_json = run, write_json
         self.env = {k: v for k, v in os.environ.items() if not k.startswith(("COMPOSE_", "GIT_"))}
@@ -310,13 +309,45 @@ class ComposeStudy(ExitStack):
             raise ValueError("expected the study application and database containers")
         return state
 
-    def sql(self, compose, path, log, *, verify=False):
+    def ready_database(self, compose, row, log):
+        deadline = time.monotonic() + self.ready_timeout
+
+        def probe(command):
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise ValueError("PostgreSQL readiness timed out")
+            try:
+                return self.command(command, log, capture=True, timeout=remaining)
+            except TimeoutError as error:
+                raise ValueError("PostgreSQL readiness timed out") from error
+
+        service = self.settings["database"]
+        container = probe([*compose, "ps", "-aq", service])
+        if not container or "\n" in container:
+            raise ValueError("expected one PostgreSQL container for this study instance")
+        fmt = (
+            '{{.Id}} {{.Image}} {{index .Config.Labels "com.docker.compose.project"}} '
+            '{{.State.Status}} {{with index .State "Health"}}{{.Status}}{{else}}missing{{end}}'
+        )
+        while time.monotonic() < deadline:
+            result = probe(["inspect", "--format", fmt, container])
+            cid, image, project, state, health = result.split()
+            if image != self.ledger["database_image_id"] or project != row["project"]:
+                raise ValueError("PostgreSQL container does not match the study project and image")
+            row["database_readiness"] = {"id": cid, "state": state, "health": health}
+            if state == "running" and health == "healthy" and time.monotonic() <= deadline:
+                return cid
+            if state not in ("created", "running") or health in ("missing", "unhealthy"):
+                raise ValueError(f"PostgreSQL readiness failed (container {state}, health {health})")
+            time.sleep(min(0.2, max(0, deadline - time.monotonic())))
+        raise ValueError("PostgreSQL readiness timed out")
+
+    def sql(self, database_id, path, log, *, verify=False):
         cfg = self.settings
         args = [
-            *compose,
             "exec",
-            "-T",
-            cfg["database"],
+            "-i",
+            database_id,
             "psql",
             "-X",
             "-w",
@@ -368,29 +399,34 @@ class ComposeStudy(ExitStack):
         compose = ["compose", "-p", project, "-f", str(self.models[revision])]
         if self.resources(project, log):
             raise ValueError("study project already exists")
-        row = {"instance": name, "project": project, "revision": revision, "cleaned": False}
+        row = {
+            "instance": name,
+            "project": project,
+            "revision": revision,
+            "seeded": False,
+            "cleaned": False,
+        }
         self.ledger["instances"].append(row)
         self.save()
         try:
             up = [*compose, "up", "-d", "--no-build", "--pull", "never"]
-            self.command(
-                [*up, "--wait", "--wait-timeout", str(self.ready_timeout), cfg["database"]],
-                log,
-                operation="PostgreSQL startup and healthcheck",
-                timeout=self.ready_timeout + 10,
-            )
+            self.command([*up, cfg["database"]], log, operation="Compose database startup")
+            database_id = self.ready_database(compose, row, log)
             seed, verifier = self.inputs[revision]
-            self.sql(compose, seed, log)
+            self.sql(database_id, seed, log)
+            row["seeded"] = True
             self.command([*up, "--no-deps", cfg["app"]], log, operation="Compose application startup")
             origin = f"http://127.0.0.1:{port}"
             ready(None, origin)
             row["containers"] = self.snapshot(compose, project, revision, log)
-            row["dataset_sha256"] = self.sql(compose, verifier, log, verify=True)
+            if row["containers"][cfg["database"]]["id"] != database_id:
+                raise ValueError("PostgreSQL container was replaced after seeding")
+            row["dataset_sha256"] = self.sql(database_id, verifier, log, verify=True)
             if self.ledger.setdefault("dataset_sha256", row["dataset_sha256"]) != row["dataset_sha256"]:
                 raise ValueError("measured instances have different PostgreSQL contents")
             self.save()
             yield None, origin
-            if self.sql(compose, verifier, log, verify=True) != row["dataset_sha256"]:
+            if self.sql(database_id, verifier, log, verify=True) != row["dataset_sha256"]:
                 raise ValueError("PostgreSQL contents changed during measurement")
             if self.snapshot(compose, project, revision, log) != row["containers"]:
                 raise ValueError("a measured container was replaced during the run")

@@ -213,6 +213,11 @@ class ComposeIntegration(unittest.TestCase):
         self.assertEqual(len({i["project"] for i in instances}), 12)
         self.assertEqual(len({i["containers"]["db"]["volumes"][0] for i in instances}), 12)
         for row in instances:
+            self.assertTrue(row["seeded"])
+            self.assertEqual(
+                row["database_readiness"],
+                {"id": row["containers"]["db"]["id"], "state": "running", "health": "healthy"},
+            )
             result = self.read(row["instance"] + ".json")
             self.assertEqual(result["verification"]["status"], "passed")
             self.assertEqual(result["counts"]["successes"], self.config["measurement"]["requests"])
@@ -279,11 +284,13 @@ class ComposeIntegration(unittest.TestCase):
         original = (self.repo / "compose.yaml").read_text()
         bad = self.variant("compose.yaml", original.replace('"pg_isready"', '"false"'))
         self.config["readiness"]["timeout_ms"] = 3000
-        self.invoke(bad, bad, 1, error="PostgreSQL startup and healthcheck exited")
-        self.assertRegex(
-            (self.out / "pair-001-baseline.log").read_text(),
-            r"(?i)not healthy|unhealthy|timed out|timeout|deadline exceeded",
-        )
+        # This SELECT also fails if the driver tries to seed an unready, empty database.
+        self.config["compose"]["seed_sql"] = "db/verify.sql"
+        self.invoke(bad, bad, 1, error="PostgreSQL readiness timed out")
+        (row,) = self.read("environment.json")["instances"]
+        self.assertEqual(row["database_readiness"]["health"], "starting")
+        self.assertFalse(row["seeded"])
+        self.assertNotIn(row["project"] + "-app-1", (self.out / "pair-001-baseline.log").read_text())
         self.assertFalse(list(self.out.glob("pair-*.json")))
 
     def test_revision_application_readiness(self):
