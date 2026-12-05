@@ -126,21 +126,35 @@ class PostgresDiagnosis:
         self.backend.write_json(path, model)
         return path
 
-    def query(self, cid, sql, log):
+    def query(self, cid, sql, log, operation="PostgreSQL diagnostic query"):
         # The cid has already been checked against this project's database image and labels.
         # Observer SQL must neither appear in the measured counters nor instrument itself.
         flags = "-c pg_stat_statements.track=none -c auto_explain.log_min_duration=-1"
         args = self.backend.psql(cid, options=flags)
         return self.backend.command(
-            [*args, "-c", sql], log, operation="PostgreSQL diagnostic query", capture=True, timeout=20
+            [*args, "-c", sql], log, operation=operation, capture=True, timeout=20
         )
 
     def before(self, row, cid, log):
-        version = int(self.query(cid, "SHOW server_version_num", log))
+        version = int(
+            self.query(
+                cid,
+                "SHOW server_version_num",
+                log,
+                "connect to the owned database with permission to set collector options",
+            )
+        )
         if version // 10000 != 16:
             raise UnsupportedDiagnosis("the statement and I/O counter adapter supports PostgreSQL 16")
-        self.query(cid, "CREATE EXTENSION IF NOT EXISTS pg_stat_statements WITH SCHEMA public", log)
-        self.query(cid, "SELECT public.pg_stat_statements_reset()", log)
+        self.query(
+            cid,
+            "CREATE EXTENSION IF NOT EXISTS pg_stat_statements WITH SCHEMA public",
+            log,
+            "enable bundled pg_stat_statements in the study database",
+        )
+        self.query(
+            cid, "SELECT public.pg_stat_statements_reset()", log, "reset owned statement counters"
+        )
         reset = self.query(cid, "SELECT stats_reset FROM public.pg_stat_statements_info", log)
         return int(self.query(cid, LOG_POSITION, log)), reset
 
@@ -158,7 +172,7 @@ class PostgresDiagnosis:
             raise InsufficientEvidence(
                 "PostgreSQL reset or evicted statement counters during the window"
             )
-        counters = {str(int(s.pop("id")) % (1 << 64)): s for s in stats}
+        counters = {s.pop("id"): s for s in stats}
         counts = Counter({qid: s["calls"] for qid, s in counters.items()})
         if not counts:
             raise InsufficientEvidence(
@@ -191,7 +205,10 @@ class PostgresDiagnosis:
                     and re.fullmatch(r"duration: [\d.]+ ms", duration)
                     and event.get("backend_type") == "client backend"
                 ):
-                    qid = str(event["query_id"] % (1 << 64))
+                    # jsonlog can print an unsigned ID. Export the signed bigint that a
+                    # developer can look up directly in pg_stat_statements.queryid.
+                    raw_id = event["query_id"]
+                    qid = str(raw_id - (1 << 64) if raw_id >= 1 << 63 else raw_id)
                     if qid in counters:
                         shape = plan_shape(json.loads(body)["Plan"])
                         variants[qid][json.dumps(shape, sort_keys=True)] += 1
@@ -267,6 +284,11 @@ class PostgresDiagnosis:
             suspect=suspect["relations"] if suspect else None,
             status="observed" if suspect else "inconclusive",
         )
+        for window in doc["windows"]:
+            for statement in window["statements"]:
+                statement["per_operation"] = {
+                    key: statement[key] / window["completed_operations"] for key in METRICS
+                }
         if not suspect:
             return doc, "No relation group had higher statement execution time in both diagnostic pairs."
         target = suspect["relations"]
@@ -274,16 +296,25 @@ class PostgresDiagnosis:
         lines = ["Suspected database contributor: " + ", ".join(target)]
         for arm in ("baseline", "candidate"):
             nodes = set()
+            query_cost = Counter()
             for cap in doc["windows"]:
                 if cap["arm"] == arm:
                     for statement in cap["statements"]:
                         for plan in statement["plans"]:
                             if sorted(relations(plan["shape"])) == target:
                                 nodes.update(plan_nodes(plan["shape"]))
+                        if all(sorted(relations(p["shape"])) == target for p in statement["plans"]):
+                            query_cost[statement["query_id"]] += statement["per_operation"][
+                                "total_exec_time"
+                            ]
             lines.append(
                 f"{arm.capitalize()} used {values[arm]['total_exec_time']:.3f} ms of PostgreSQL execution "
                 f"per completed operation. Observed plan nodes included {', '.join(sorted(nodes))}."
             )
+            if query_cost:
+                lines.append(
+                    f"Highest-cost pg_stat_statements query ID in this group: {query_cost.most_common(1)[0][0]}."
+                )
         lines.append(
             "Both diagnostic pairs showed an increase. These database-wide counters can include background "
             "activity and concurrent execution. They do not partition endpoint latency or establish causation."
