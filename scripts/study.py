@@ -21,6 +21,7 @@ import time
 
 from study_compose import ComposeStudy, checked_path
 import onboarding
+from study_command import CommandStudy, contract
 
 
 class StudyError(Exception):
@@ -81,22 +82,59 @@ def load_config(path):
     return validate_config(cfg)
 
 
+def validate_http(cfg):
+    route(cfg["endpoint"])
+    ready = cfg["readiness"]
+    fields(ready, ("path",), ("timeout_ms",))
+    route(ready["path"])
+    ready.setdefault("timeout_ms", 10000)
+    integer(ready, "timeout_ms", 1, 3600000)
+    cfg.setdefault("port", 0)
+    integer(cfg, "port", 0, 65535)
+    rule = cfg["expected_response"]
+    require(
+        isinstance(rule, dict) and set(rule) in ({"fields"}, {"sha256"}),
+        "expected_response requires one native fields or sha256 rule",
+    )
+    if "sha256" in rule:
+        require(
+            isinstance(rule["sha256"], str) and re.fullmatch(r"[0-9a-f]{64}", rule["sha256"]),
+            "expected_response needs a lowercase SHA-256 digest",
+        )
+    else:
+        values = rule["fields"]
+        require(
+            isinstance(values, dict) and 1 <= len(values) <= 16,
+            "expected_response needs 1..16 JSON pointer assertions",
+        )
+        for pointer, value in values.items():
+            require(
+                len(pointer.encode()) <= 256
+                and (not pointer or pointer.startswith("/"))
+                and not re.search(r"~(?![01])", pointer)
+                and (value is None or type(value) in (bool, int, float, str))
+                and (type(value) is not float or math.isfinite(value)),
+                "invalid expected_response pointer or scalar",
+            )
+
+
 def validate_config(cfg):
-    compose = isinstance(cfg, dict) and "compose" in cfg
+    require(isinstance(cfg, dict), "expected a study configuration object")
+    compose = "compose" in cfg
+    command = "command" in cfg
+    backend_fields = ("compose",) if compose else ("build", "command" if command else "start")
     fields(
         cfg,
         (
             "schema_version",
             "workload_id",
-            *(("compose",) if compose else ("build", "start")),
-            "readiness",
-            "endpoint",
-            "expected_response",
+            *backend_fields,
+            *(() if command else ("readiness", "endpoint", "expected_response")),
         ),
         (
             "measurement",
             "build_timeout_s",
-            "port",
+            *(() if command else ("port",)),
             *(() if compose else ("working_directory",)),
         ),
     )
@@ -151,7 +189,29 @@ def validate_config(cfg):
             "working_directory must be checkout-relative",
         )
         require(isinstance(cfg["build"], list), "build must be a list of commands")
-        for cmd in [*cfg["build"], cfg["start"]]:
+        if command:
+            spec = cfg["command"]
+            fields(spec, ("argv", "stdin", "stdin_sha256", "stdout_sha256", "work_units", "unit"))
+            for key in ("stdin_sha256", "stdout_sha256"):
+                require(
+                    isinstance(spec[key], str) and re.fullmatch(r"[0-9a-f]{64}", spec[key]),
+                    f"{key} must be a lowercase SHA-256 digest",
+                )
+            path = spec["stdin"]
+            require(
+                isinstance(path, str)
+                and path
+                and "\0" not in path
+                and not Path(path).is_absolute()
+                and ".." not in Path(path).parts,
+                "stdin must be a project-relative file",
+            )
+            integer(spec, "work_units", 1, 10**12)
+            require(
+                isinstance(spec["unit"], str) and re.fullmatch(r"[A-Za-z0-9_.-]{1,80}", spec["unit"]),
+                "unit must be a public identifier",
+            )
+        for cmd in [*cfg["build"], cfg["command"]["argv"] if command else cfg["start"]]:
             require(
                 isinstance(cmd, list)
                 and cmd
@@ -159,48 +219,16 @@ def validate_config(cfg):
                 and cmd[0],
                 "commands must be argument arrays with an executable",
             )
-    route(cfg["endpoint"])
-    ready = cfg["readiness"]
-    fields(ready, ("path",), ("timeout_ms",))
-    route(ready["path"])
-    ready.setdefault("timeout_ms", 10000)
-    integer(ready, "timeout_ms", 1, 3600000)
-    cfg.setdefault("port", 0)
-    integer(cfg, "port", 0, 65535)
+    if not command:
+        validate_http(cfg)
     cfg.setdefault("build_timeout_s", 600)
     integer(cfg, "build_timeout_s", 1, 86400)
-    rule = cfg["expected_response"]
-    require(
-        isinstance(rule, dict) and set(rule) in ({"fields"}, {"sha256"}),
-        "expected_response requires one native fields or sha256 rule",
-    )
-    if "sha256" in rule:
-        require(
-            isinstance(rule["sha256"], str) and re.fullmatch(r"[0-9a-f]{64}", rule["sha256"]),
-            "expected_response needs a lowercase SHA-256 digest",
-        )
-    else:
-        values = rule["fields"]
-        require(
-            isinstance(values, dict) and 1 <= len(values) <= 16,
-            "expected_response needs 1..16 JSON pointer assertions",
-        )
-        for pointer, value in values.items():
-            require(
-                len(pointer.encode()) <= 256
-                and (not pointer or pointer.startswith("/"))
-                and not re.search(r"~(?![01])", pointer)
-                and (value is None or type(value) in (bool, int, float, str))
-                and (type(value) is not float or math.isfinite(value)),
-                "invalid expected_response pointer or scalar",
-            )
     measure = cfg.setdefault("measurement", {})
     defaults = dict(
         pairs=8,
-        requests=50,
-        concurrency=1,
+        **({} if command else dict(requests=50, concurrency=1)),
         timeout_ms=1000,
-        metric="mean_latency_ms",
+        metric="elapsed_ms" if command else "mean_latency_ms",
         meaningful_change_percent=10,
         seed=secrets.randbits(32),
     )
@@ -209,14 +237,18 @@ def validate_config(cfg):
         measure.setdefault(key, value)
     for key, low, high in (
         ("pairs", 6, 100),
-        ("requests", 1, 1000000),
-        ("concurrency", 1, 1024),
+        *(() if command else (("requests", 1, 1000000), ("concurrency", 1, 1024))),
         ("timeout_ms", 1, 3600000),
         ("seed", 0, 2**32 - 1),
     ):
         integer(measure, key, low, high)
     require(
-        measure["metric"] in ("mean_latency_ms", "p95_latency_ms", "successful_rps"),
+        measure["metric"]
+        in (
+            ("elapsed_ms", "cpu_ms", "work_units_per_second")
+            if command
+            else ("mean_latency_ms", "p95_latency_ms", "successful_rps")
+        ),
         "unknown primary metric",
     )
     threshold = measure["meaningful_change_percent"]
@@ -328,7 +360,16 @@ def git(cwd, *args):
     )
     with tempfile.TemporaryFile() as output:
         code = run(
-            ["git", "-c", "core.hooksPath=" + os.devnull, "-c", "core.fsmonitor=false", "-c", "maintenance.auto=false", *args],
+            [
+                "git",
+                "-c",
+                "core.hooksPath=" + os.devnull,
+                "-c",
+                "core.fsmonitor=false",
+                "-c",
+                "maintenance.auto=false",
+                *args,
+            ],
             cwd,
             600,
             env=env,
@@ -359,15 +400,19 @@ def make_plan(cfg, revisions):
             instance = f"{name}-{arm}"
             runs.append(dict(arm=arm, instance=instance, result=instance + ".json"))
         blocks.append(dict(id=name, runs=runs))
+    workload = (
+        dict(schema_version=2, workload_kind="command", command_contract=contract(cfg))
+        if "command" in cfg
+        else dict(schema_version=1, private_inputs_confirmed=False)
+    )
     return dict(
-        schema_version=1,
+        **workload,
         experiment_id="study-" + secrets.token_hex(8),
         workload_id=cfg["workload_id"],
         baseline_version=revisions["baseline"],
         candidate_version=revisions["candidate"],
         metric=settings["metric"],
         meaningful_change_percent=settings["meaningful_change_percent"],
-        private_inputs_confirmed=False,
         blocks=blocks,
     )
 
@@ -510,6 +555,32 @@ def measure(engine, checkout, work, output, row, cfg, port, policy, stage, insta
         native_output.replace(result)
 
 
+def http_backend(engine, cfg, work, output, status, stage, resources):
+    policy = work / "policy.json"
+    policy.touch(mode=0o600, exist_ok=False)
+    with policy.open("w", encoding="utf-8") as stream:
+        json.dump(
+            dict(policy_id=cfg["workload_id"], endpoints=[cfg["expected_response"]]),
+            stream,
+            allow_nan=False,
+        )
+    stage("select local application port")
+    port = available_port(cfg["port"])
+    status["port"] = port
+    if "compose" in cfg:
+        backend = resources.enter_context(ComposeStudy(cfg, work, output, run, write_json))
+        build = partial(backend.prepare, port=port)
+        instance = backend.instance
+    else:
+        build = partial(local_build, cfg)
+        instance = partial(local_instance, cfg, work)
+
+    def sample(checkout, row, destination, progress):
+        measure(engine, checkout, work, destination, row, cfg, port, policy, progress, instance)
+
+    return build, sample
+
+
 def study(args, engine, cfg, output):
     status = dict(state="running", stage="resolve local revisions", measurement=cfg["measurement"])
 
@@ -533,35 +604,26 @@ def study(args, engine, cfg, output):
             ExitStack() as resources,
         ):
             work = Path(directory).resolve()
-            policy = work / "policy.json"
-            policy.touch(mode=0o600, exist_ok=False)
-            with policy.open("w", encoding="utf-8") as stream:
-                json.dump(
-                    dict(policy_id=cfg["workload_id"], endpoints=[cfg["expected_response"]]),
-                    stream,
-                    allow_nan=False,
+            if "command" in cfg:
+                commands = CommandStudy(
+                    cfg, work, plan, partial(local_build, cfg), process, checkpoint, write_json
                 )
-            stage("select local application port")
-            port = available_port(cfg["port"])
-            status["port"] = port
-            if "compose" in cfg:
-                backend = resources.enter_context(ComposeStudy(cfg, work, output, run, write_json))
-                build = partial(backend.prepare, port=port)
-                instance = backend.instance
+                build, sample = commands.prepare, commands.measure
+                description = "Fresh command including process startup"
             else:
-                build = partial(local_build, cfg)
-                instance = partial(local_instance, cfg, work)
+                build, sample = http_backend(engine, cfg, work, output, status, stage, resources)
+                description = "GET " + cfg["endpoint"]
             stage("prepare isolated checkouts")
             checkouts = build_revisions(repo, work, output, revisions, build, stage)
             for block in plan["blocks"]:
                 for row in block["runs"]:
                     checkout = checkouts[revisions[row["arm"]]]
-                    measure(engine, checkout, work, output, row, cfg, port, policy, stage, instance)
+                    sample(checkout, row, output, stage)
         stage("paired analysis")
         with (output / "report.txt").open("x+") as summary:
             print(
                 f"Baseline  {revisions['baseline']}\nCandidate {revisions['candidate']}\n"
-                f"GET {cfg['endpoint']} ({cfg['workload_id']})",
+                f"{description} ({cfg['workload_id']})",
                 file=summary,
                 flush=True,
             )
@@ -596,7 +658,7 @@ def main():
             return 2
     parser = argparse.ArgumentParser(
         prog="spe study",
-        description="Compare two trusted local Git revisions with paired GET workloads.",
+        description="Compare two trusted local Git revisions with paired HTTP or command workloads.",
     )
     parser.add_argument("--baseline", required=True, metavar="REV")
     parser.add_argument("--candidate", required=True, metavar="REV")

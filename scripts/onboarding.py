@@ -551,6 +551,13 @@ def doctor(root, cfg):
         directory = checked_path(root, cfg.get("working_directory", "."), directory=True)
         for cmd in cfg["build"]:
             executable(cmd[0], directory)
+        if "command" in cfg:
+            from study_command import verify_input
+            spec = cfg["command"]
+            executable(spec["argv"][0].replace("{checkout}", str(directory)), directory, built=bool(cfg["build"]))
+            verify_input(directory, spec)
+            print("Checked command dependencies, measurement settings and frozen-input digest.")
+            return
         executable(cfg["start"][0], directory, built=bool(cfg["build"]))
         if "{boot_jar}" in cfg["start"]:
             executable("javac", directory)

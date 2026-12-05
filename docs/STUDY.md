@@ -129,6 +129,34 @@ Use `pairs` (6–100), `requests`, `concurrency`, `timeout_ms`, `metric` and `me
 
 Each distinct commit gets a detached checkout in a temporary local clone. With a local-process study, each run gets a new process group and an empty directory in `SPE_INSTANCE_DIR` and `TMPDIR`. Keep the measured endpoint read-only and put transient service state there. Builds and versioned input files are shared by fresh starts of the same revision. Local-process studies require you to provision external services and identical test data.
 
+## Compare a command workload
+
+With `spe`, a C++ compiler, Git and Python 3.10+ on PATH, run this from the SPE repository. The fixture builder creates a new Git repository with two deterministic commits. Its only algorithm change replaces binary search over sorted keys with a linear scan.
+
+```sh
+work=$(mktemp -d)
+python3 examples/command-study/prepare.py "$work/lookup"
+cd "$work/lookup"
+spe doctor --config spe.json
+spe study --baseline main --candidate linear --config spe.json --output "$work/changed"
+spe study --baseline main --candidate main --config spe.json --output "$work/control"
+spe analyze "$work/changed/manifest.json"
+```
+
+For your own CLI, provide a trusted build argument array and one foreground command. Use `"./tool"` for a built executable, or an argument such as `"{checkout}/target/app.jar"` for a revision-specific artifact. `working_directory` selects the project directory within a checkout. Every timed invocation starts in a new empty directory with private `HOME` and `TMPDIR`, the C locale and UTC. SPE preserves PATH and JAVA_HOME. The child must wait for its workers. Builds and inputs outside the disposable execution directory are shared within an arm, so use read-only build products. [Complete example configuration](../examples/command-study/spe.json)
+
+| Command setting | Contract |
+| --- | --- |
+| `argv` | Direct executable arguments. Choose deterministic options and seeds appropriate to your application. |
+| `stdin`, `stdin_sha256` | A regular file relative to the project and the expected lowercase digest of its exact bytes. SPE verifies and snapshots it before building each revision. |
+| `stdout_sha256` | SHA-256 of the entire expected binary stdout stream including any final newline. The expected exit status is zero. A mismatch stops the experiment and leaves the instance out of analysis. |
+| `work_units`, `unit` | The known amount of completed work represented by verified output, for example 60,000 lookups per invocation. Supply this from your workload contract. SPE does not infer it from output size. |
+| `measurement` | Choose one primary metric from `elapsed_ms`, `cpu_ms` and `work_units_per_second`. Use `timeout_ms` per process, a balanced pair count, seed and meaningful-change threshold. |
+
+**Timing scope.** One observation is one fresh invocation. Monotonic elapsed time runs from process launch through observed foreground exit and includes startup, I/O, output transport and shutdown. CPU time comes from POSIX `wait4` user and system resource usage for the foreground command, including descendants it waits for on Linux. Throughput divides verified completed units by total elapsed seconds. A larger batch can amortize startup. This adapter does not estimate warm steady-state throughput or separate JVM startup time. No HTTP requests or HTTP metrics enter a command report.
+
+On one Linux x86-64 VM, six pairs of the 60,000-lookup fixture produced median process times of 6.17 ms for binary search and 200.81 ms for the linear scan. Median paired elapsed change was +3,176.8%, with an exact median interval of +2,342.8% to +3,261.6%. Both produced the same count and checksum in every run. With the baseline commit on both arms the interval was −13.3% to +14.1%, giving an inconclusive verdict at the predeclared 35% threshold. These figures describe this fixture and host. The archive contains the config, manifests, verified observations and both reports. [Replayable command evidence](../benchmarks/evidence/command-lookup.tar.gz)
+
 ## Read the results
 
 SPE prints the absolute results directory at startup. Supply a new path under an existing directory with `--output` to keep it in a particular location. The default is a unique directory under the system temporary directory.
