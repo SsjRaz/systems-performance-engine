@@ -122,7 +122,9 @@ class ComposeIntegration(unittest.TestCase):
             record = self.read("status.json")
             stage = record["stage"]
             name = stage.rpartition(" (")[2].removesuffix(")")
-            path = self.out / Path(name).name
+            filename = Path(name).name
+            folder = self.out / "diagnostics" if filename.startswith("diagnostic-") else self.out
+            path = folder / filename
             tail = ""
             if path.suffix == ".log" and path.is_file():
                 with path.open("rb") as stream:
@@ -225,6 +227,17 @@ class ComposeIntegration(unittest.TestCase):
 
     def test_regression(self):
         self.check_completed(self.base, self.slow, "regression")
+        self.assertEqual(
+            subprocess.check_output(
+                [
+                    *self.psql,
+                    "-c",
+                    "SELECT count(*) FROM pg_extension WHERE extname = 'pg_stat_statements'",
+                ],
+                text=True,
+            ).strip(),
+            "0",
+        )
         doc = self.read("diagnosis.json")
         self.assertEqual((doc["status"], doc["suspect"]), ("observed", ["public.orders"]), doc)
         self.assertEqual(doc["primary_manifest_sha256"], self.read("report.json")["manifest_sha256"])
@@ -242,6 +255,12 @@ class ComposeIntegration(unittest.TestCase):
             self.assertEqual(window["completed_operations"], self.config["measurement"]["requests"] + 1)
             shapes = json.dumps(window["statements"])
             self.assertIn("orders_by_customer" if window["arm"] == "baseline" else "Seq Scan", shapes)
+            for stmt in window["statements"]:
+                self.assertTrue(-(1 << 63) <= int(stmt["query_id"]) < (1 << 63))
+                self.assertEqual(sum(p["calls"] for p in stmt["plans"]), stmt["calls"])
+                self.assertEqual(
+                    stmt["per_operation"]["calls"], stmt["calls"] / window["completed_operations"]
+                )
         row = next(r for r in doc["comparisons"] if r["relations"] == ["public.orders"])
         self.assertTrue(all(delta > 0 for delta in row["paired_exec_ms_deltas"]))
         for metrics in row["per_operation"].values():
