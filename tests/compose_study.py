@@ -113,12 +113,38 @@ class ComposeIntegration(unittest.TestCase):
     def read(self, name):
         return json.loads((self.out / name).read_text())
 
-    def invoke(self, baseline, candidate, expected=0):
+    def fail_with_diagnostics(self, message):
+        # The fixture is public. Include its bounded stage log in CTest when an
+        # expectation fails, even on runners whose workspaces disappear at exit.
+        status = self.out / "status.json"
+        if status.is_file():
+            record = self.read("status.json")
+            stage = record["stage"]
+            name = stage.rpartition(" (")[2].removesuffix(")")
+            path = self.out / Path(name).name
+            tail = ""
+            if path.suffix == ".log" and path.is_file():
+                with path.open("rb") as stream:
+                    stream.seek(max(0, path.stat().st_size - 8192))
+                    tail = stream.read().decode(errors="replace")
+                    message += f"\nLast output from {path.name}\n" + tail
+            if os.environ.get("GITHUB_ACTIONS") == "true":
+                # Surface the public fixture's failing step through the Checks API too.
+                excerpt = f"{self._testMethodName}: {stage}\n{record.get('error', '')}\n{tail[-3000:]}"
+                escaped = excerpt.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+                print(f"\n::error title=Compose integration::{escaped}", flush=True)
+        self.fail(message)
+
+    def invoke(self, baseline, candidate, expected=0, *, error=""):
         result = subprocess.run(
             self.command(baseline, candidate), cwd=self.repo, capture_output=True, text=True, timeout=600
         )
-        self.assertEqual(result.returncode, expected, result.stdout + result.stderr)
-        return result.stderr
+        if result.returncode != expected or error not in result.stderr:
+            self.fail_with_diagnostics(
+                f"Expected exit {expected} and {error!r}, got {result.returncode}\n"
+                + result.stdout
+                + result.stderr
+            )
 
     def tearDown(self):
         self.assertEqual(
@@ -199,7 +225,7 @@ class ComposeIntegration(unittest.TestCase):
 
     def test_content_mismatch(self):
         self.config["expected_response"] = {"fields": {"/orders": -1}}
-        self.assertIn("content_mismatch", self.invoke(self.base, self.base, 3))
+        self.invoke(self.base, self.base, 3, error="content_mismatch")
         native = json.loads(next(self.out.glob("pair-*.json")).read_text())
         self.assertEqual(native["counts"]["started"], 0)
         self.assertFalse((self.out / "report.json").exists())
@@ -214,25 +240,36 @@ class ComposeIntegration(unittest.TestCase):
 
     def test_unequal_seed(self):
         bad = self.variant("db/seed.sql", "SELECT 1;\n")
-        self.assertIn("different seed", self.invoke(self.base, bad, 1))
+        self.invoke(self.base, bad, 1, error="different seed")
         self.assertEqual(self.read("environment.json")["instances"], [])
 
     def test_failed_seed(self):
         bad = self.variant("db/seed.sql", "SELECT * FROM missing_seed_table;\n")
-        self.invoke(bad, bad, 1)
-        self.assertIn("missing_seed_table", next(self.out.glob("pair-*.log")).read_text())
+        self.invoke(bad, bad, 1, error="PostgreSQL seed exited")
+        self.assertIn("missing_seed_table", (self.out / "pair-001-baseline.log").read_text())
         self.assertFalse((self.out / "report.json").exists())
 
     def test_failed_build(self):
         bad = self.variant("Dockerfile", "FROM scratch\nCOPY missing-orders.jar /app.jar\n")
-        self.invoke(bad, bad, 1)
+        self.invoke(bad, bad, 1, error="docker compose build app exited")
+        self.assertRegex(
+            (self.out / f"build-{bad}.log").read_text(),
+            r"(?i)missing-orders\.jar.*(?:not found|no such file)|(?:not found|no such file).*missing-orders\.jar",
+        )
         self.assertEqual(self.read("status.json")["state"], "failed")
         self.assertEqual(self.read("environment.json")["instances"], [])
         self.assertFalse((self.out / "report.json").exists())
 
     def test_dataset_drift(self):
-        bad = self.variant("db/verify.sql", "SELECT clock_timestamp();\n")
-        self.assertIn("contents changed during measurement", self.invoke(bad, bad, 1))
+        # The endpoint still returns the expected summary for customer 42, but
+        # accidentally updates an unrelated order. The full dataset hash changes.
+        query = self.git("show", f"{self.base}:{QUERY.as_posix()}")
+        bad = self.variant(
+            QUERY,
+            "WITH touched AS (UPDATE orders SET amount_cents = amount_cents + 1 "
+            "WHERE id = 1 RETURNING id)\n" + query + "\n",
+        )
+        self.invoke(bad, bad, 1, error="contents changed during measurement")
         self.assertFalse((self.out / "pair-001-baseline.json").exists())
         partial = self.read("pair-001-baseline.partial.json")
         self.assertEqual(partial["counts"]["successes"], self.config["measurement"]["requests"])
@@ -242,7 +279,11 @@ class ComposeIntegration(unittest.TestCase):
         original = (self.repo / "compose.yaml").read_text()
         bad = self.variant("compose.yaml", original.replace('"pg_isready"', '"false"'))
         self.config["readiness"]["timeout_ms"] = 3000
-        self.invoke(bad, bad, 1)
+        self.invoke(bad, bad, 1, error="PostgreSQL startup and healthcheck exited")
+        self.assertRegex(
+            (self.out / "pair-001-baseline.log").read_text(),
+            r"(?i)not healthy|unhealthy|timed out|timeout|deadline exceeded",
+        )
         self.assertFalse(list(self.out.glob("pair-*.json")))
 
     def test_revision_application_readiness(self):
@@ -254,7 +295,7 @@ class ComposeIntegration(unittest.TestCase):
             ),
         )
         self.config["readiness"]["timeout_ms"] = 12000
-        self.assertIn("readiness timed out", self.invoke(self.base, bad, 1))
+        self.invoke(self.base, bad, 1, error="readiness timed out")
         self.assertTrue((self.out / "pair-001-baseline.json").exists())
         self.assertFalse((self.out / "pair-001-candidate.json").exists())
         ledger = self.read("environment.json")
@@ -278,7 +319,8 @@ class ComposeIntegration(unittest.TestCase):
                     break
                 time.sleep(0.1)
             else:
-                self.fail("study failed to reach the interruption point")
+                output = process.communicate()[0] if process.poll() is not None else ""
+                self.fail_with_diagnostics("study failed to reach the interruption point\n" + output)
             process.send_signal(signal_number)
             log, _ = process.communicate(timeout=90)
             self.assertEqual(process.returncode, 128 + signal_number, log)

@@ -81,3 +81,4 @@ jobs:
             ${{ env.BUILD_DIR }}/test-results/managed/*/summary.json
             ${{ env.BUILD_DIR }}/test-results/compose/run-*/query-plans.json
             ${{ env.BUILD_DIR }}/test-results/compose/run-*/*/*.json
+            ${{ env.BUILD_DIR }}/test-results/compose/run-*/*/build-*.log

@@ -122,7 +122,9 @@ class ComposeStudy(ExitStack):
     def save(self):
         self.write_json(self.output / "environment.json", self.ledger)
 
-    def command(self, args, log, *, capture=False, timeout=60, cleanup=False, stdin=None):
+    def command(
+        self, args, log, *, operation=None, capture=False, timeout=60, cleanup=False, stdin=None
+    ):
         with tempfile.TemporaryFile() as result:
             code = self.run(
                 ["docker", *args],
@@ -135,7 +137,8 @@ class ComposeStudy(ExitStack):
                 stdin=stdin,
             )
             if code:
-                raise ValueError(f"Docker {args[0]} command exited with status {code} (see study log)")
+                label = operation or f"docker {args[0]}"
+                raise ValueError(f"{label} exited with status {code} (see study log)")
             if capture:
                 result.seek(0)
                 data = result.read(4 * 1024 * 1024 + 1)
@@ -182,7 +185,7 @@ class ComposeStudy(ExitStack):
                 capture=True,
             )
             self.ledger["compose_version"] = self.command(
-                ["compose", "version", "--short"], log, capture=True
+                ["compose", "version", "--short"], log, operation="docker compose version", capture=True
             )
         source = checked_path(checkout, cfg["file"])
         project = self.prefix + "-model"
@@ -191,7 +194,14 @@ class ComposeStudy(ExitStack):
         if dotenv.exists():
             read += ["--env-file", str(checked_path(checkout, dotenv))]
         model = disposable_model(
-            json.loads(self.command([*read, "config", "--format", "json"], log, capture=True)),
+            json.loads(
+                self.command(
+                    [*read, "config", "--format", "json"],
+                    log,
+                    operation="docker compose config",
+                    capture=True,
+                )
+            ),
             project,
             checkout,
             cfg,
@@ -252,6 +262,7 @@ class ComposeStudy(ExitStack):
         self.command(
             ["compose", "-p", project, "-f", str(path), "build", cfg["app"]],
             log,
+            operation=f"docker compose build {cfg['app']}",
             timeout=self.build_timeout,
         )
         entry["app_image_id"] = self.command(
@@ -322,7 +333,12 @@ class ComposeStudy(ExitStack):
             args += ["-c", "SET TRANSACTION READ ONLY"]
         with path.open("rb") as source:
             result = self.command(
-                [*args, "-f", "-"], log, stdin=source, capture=verify, timeout=self.build_timeout
+                [*args, "-f", "-"],
+                log,
+                operation="PostgreSQL dataset verification" if verify else "PostgreSQL seed",
+                stdin=source,
+                capture=verify,
+                timeout=self.build_timeout,
             )
         if verify:
             if not result.strip() or "\n" in result or len(result.encode()) > 4096:
@@ -360,11 +376,12 @@ class ComposeStudy(ExitStack):
             self.command(
                 [*up, "--wait", "--wait-timeout", str(self.ready_timeout), cfg["database"]],
                 log,
+                operation="PostgreSQL startup and healthcheck",
                 timeout=self.ready_timeout + 10,
             )
             seed, verifier = self.inputs[revision]
             self.sql(compose, seed, log)
-            self.command([*up, "--no-deps", cfg["app"]], log)
+            self.command([*up, "--no-deps", cfg["app"]], log, operation="Compose application startup")
             origin = f"http://127.0.0.1:{port}"
             ready(None, origin)
             row["containers"] = self.snapshot(compose, project, revision, log)
