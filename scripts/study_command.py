@@ -34,10 +34,12 @@ def contract(cfg):
     )
 
 
-def verify_input(project, cmd, destination=None):
+def verify_input(project, cmd, destination=None, checkpoint=None):
     digest = hashlib.sha256()
     with checked_path(project, cmd["stdin"]).open("rb") as stream:
         while chunk := stream.read(1024 * 1024):
+            if checkpoint is not None:
+                checkpoint()
             digest.update(chunk)
             if destination is not None:
                 destination.write(chunk)
@@ -125,7 +127,7 @@ class CommandStudy:
         project = checked_path(checkout, self.cfg.get("working_directory", "."), directory=True)
         # Snapshot the exact Git input before invoking any build command.
         with (self.work / (checkout.name + ".stdin")).open("xb") as frozen:
-            verify_input(project, self.cfg["command"], frozen)
+            verify_input(project, self.cfg["command"], frozen, self.checkpoint)
         self.build(checkout, log)
 
     def measure(self, checkout, row, output, stage):
@@ -141,7 +143,7 @@ class CommandStudy:
             child_events() as signals,
         ):
             env = {
-                key: os.environ[key] for key in ("PATH", "JAVA_HOME", "SYSTEMROOT") if key in os.environ
+                key: os.environ[key] for key in ("PATH", "JAVA_HOME") if key in os.environ
             }
             env.update(HOME=instance, TMPDIR=instance, SPE_INSTANCE_DIR=instance, LC_ALL="C", TZ="UTC")
             start = time.monotonic_ns()
