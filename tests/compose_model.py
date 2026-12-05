@@ -8,7 +8,7 @@ import tempfile
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
-from study import load_config, StudyError
+from study import diagnose, load_config, StudyError
 from study_compose import checked_path, disposable_model
 from study_diagnosis import plan_shape, relations
 
@@ -51,6 +51,23 @@ class ComposeModel(unittest.TestCase):
         self.assertNotIn("name", model["networks"]["default"])
         self.assertNotIn("ports", model["services"]["app"])
         self.assertEqual(model["services"]["db"]["restart"], "no")
+
+    def test_identical_revision_with_directional_timing_skips_collection(self):
+        primary = {"verdict": "regression", "manifest_sha256": "a" * 64}
+        (self.root / "report.json").write_text(json.dumps(primary))
+        diagnose(
+            {"workload_id": "control"},
+            self.root,
+            {},
+            dict(baseline="same", candidate="same"),
+            None,
+            None,
+            None,
+        )
+        result = json.loads((self.root / "diagnosis.json").read_bytes())
+        self.assertEqual((result["primary_verdict"], result["status"]), ("regression", "skipped"))
+        self.assertFalse((self.root / "diagnostics").exists())
+        self.assertEqual(json.loads((self.root / "report.json").read_bytes()), primary)
 
     def test_reject_shared_resources(self):
         for path, override in [

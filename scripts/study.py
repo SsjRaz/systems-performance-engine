@@ -617,6 +617,9 @@ def diagnose(cfg, output, checkouts, revisions, adapter, sample, stage):
         if primary["verdict"] != "regression":
             doc["status"] = "skipped"
             message = f"The primary verdict was {primary['verdict']}. No diagnostic runs were started."
+        elif revisions["baseline"] == revisions["candidate"]:
+            doc["status"] = "skipped"
+            message = "Both arms used the same Git commit and build. The timing difference cannot identify a revision-level regression."
         else:
             if adapter is None:
                 reason = (
