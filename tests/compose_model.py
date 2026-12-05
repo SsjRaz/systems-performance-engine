@@ -10,6 +10,7 @@ import unittest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 from study import load_config, StudyError
 from study_compose import checked_path, disposable_model
+from study_diagnosis import plan_shape, relations
 
 
 class ComposeModel(unittest.TestCase):
@@ -82,6 +83,37 @@ class ComposeModel(unittest.TestCase):
         (self.checkout / "seed.sql").symlink_to(outside)
         with self.assertRaises(ValueError):
             checked_path(self.checkout, "seed.sql")
+
+    def test_diagnostic_export_uses_only_plan_structure(self):
+        shape = plan_shape(
+            {
+                "Node Type": "Aggregate",
+                "Output": ["'private-value'"],
+                "Plans": [
+                    {
+                        "Node Type": "Index Scan",
+                        "Schema": "public",
+                        "Relation Name": "orders",
+                        "Index Name": "orders_by_customer",
+                        "Index Cond": "(customer = 'private-value')",
+                        "Alias": "private-value",
+                        "Filter": "private-value",
+                        "Output": ["private-value"],
+                    }
+                ],
+            }
+        )
+        self.assertEqual(relations(shape), {"public.orders"})
+        self.assertEqual(
+            shape["children"][0],
+            {
+                "node": "Index Scan",
+                "schema": "public",
+                "relation": "orders",
+                "index": "orders_by_customer",
+            },
+        )
+        self.assertNotIn("private-value", json.dumps(shape))
 
     def test_config_selects_one_backend(self):
         example = Path(__file__).resolve().parents[1] / "examples/compose-study/spe.json"

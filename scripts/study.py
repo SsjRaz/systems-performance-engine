@@ -19,7 +19,8 @@ import sys
 import tempfile
 import time
 
-from study_compose import ComposeStudy, checked_path
+from study_compose import ComposeStudy, checked_path, file_digest
+from study_diagnosis import InsufficientEvidence, PostgresDiagnosis, UnsupportedDiagnosis
 import onboarding
 from study_command import CommandStudy, contract
 
@@ -567,18 +568,111 @@ def http_backend(engine, cfg, work, output, status, stage, resources):
     stage("select local application port")
     port = available_port(cfg["port"])
     status["port"] = port
+    adapter = None
     if "compose" in cfg:
         backend = resources.enter_context(ComposeStudy(cfg, work, output, run, write_json))
         build = partial(backend.prepare, port=port)
         instance = backend.instance
+        adapter = PostgresDiagnosis(backend)
     else:
         build = partial(local_build, cfg)
         instance = partial(local_instance, cfg, work)
 
-    def sample(checkout, row, destination, progress):
-        measure(engine, checkout, work, destination, row, cfg, port, policy, progress, instance)
+    def sample(checkout, row, destination, progress, *, observer=None):
+        launch = partial(instance, observer=observer) if observer else instance
+        measure(engine, checkout, work, destination, row, cfg, port, policy, progress, launch)
 
-    return build, sample
+    return build, sample, adapter
+
+
+def analyze(engine, output, revisions, description, workload):
+    with (output / "report.txt").open("x+") as summary:
+        print(
+            f"Baseline  {revisions['baseline']}\nCandidate {revisions['candidate']}\n"
+            f"{description} ({workload})",
+            file=summary,
+            flush=True,
+        )
+        code = run(
+            [engine, "analyze", "manifest.json", "--json", "report.json"], output, 120, stdout=summary
+        )
+        summary.seek(0)
+        print(summary.read(), end="")
+    if code:
+        raise StudyError("native analysis could not issue a decision (see report.json)", code)
+
+
+def diagnose(cfg, output, checkouts, revisions, adapter, sample, stage):
+    primary = json.loads((output / "report.json").read_bytes())
+    doc = dict(
+        kind="spe_study_diagnosis",
+        schema_version=1,
+        primary_verdict=primary["verdict"],
+        primary_manifest_sha256=primary["manifest_sha256"],
+        revisions=revisions,
+        workload_id=cfg["workload_id"],
+        adapter=adapter.name if adapter else None,
+    )
+    try:
+        if primary["verdict"] != "regression":
+            doc["status"] = "skipped"
+            message = f"The primary verdict was {primary['verdict']}. No diagnostic runs were started."
+        else:
+            if adapter is None:
+                reason = (
+                    "Command workloads lack a compatible function-level capture contract."
+                    if "command" in cfg
+                    else "Local HTTP studies lack the matched ELF, dataset and application receipt evidence required by profile-diff."
+                )
+                raise UnsupportedDiagnosis(reason)
+            adapter.validate(cfg)
+            destination = output / "diagnostics"
+            destination.mkdir(mode=0o700)
+            captures = []
+            for pair, arms in enumerate((("baseline", "candidate"), ("candidate", "baseline")), 1):
+                for arm in arms:
+                    name = f"diagnostic-{pair:02}-{arm}"
+                    row = dict(instance=name, result=name + ".json")
+                    sample(checkouts[revisions[arm]], row, destination, stage, observer=adapter)
+                    path = destination / row["result"]
+                    native = json.loads(path.read_bytes())
+                    verify, counts = native["verification"], native["counts"]
+                    if (
+                        verify["status"] != "passed"
+                        or verify["passed"] != 1
+                        or counts["successes"] != cfg["measurement"]["requests"]
+                    ):
+                        raise InsufficientEvidence(
+                            "diagnostic replay lacked complete and verified native results"
+                        )
+                    captures.append(
+                        dict(
+                            pair=pair,
+                            arm=arm,
+                            instance=name,
+                            native_result=str(path.relative_to(output)),
+                            native_sha256=file_digest(path),
+                            timed_successes=counts["successes"],
+                            verified_preflights=1,
+                            completed_operations=counts["successes"] + 1,
+                        )
+                    )
+            details, message = adapter.report(captures)
+            doc.update(details)
+    except (UnsupportedDiagnosis, InsufficientEvidence) as error:
+        doc["status"] = "unsupported" if isinstance(error, UnsupportedDiagnosis) else "inconclusive"
+        message = str(error)
+    except (StudyError, OSError, ValueError) as error:
+        # Preserve the independent verdict while propagating workload, cleanup and signal failures.
+        doc.update(status="interrupted" if stop_signal else "failed", reason=str(error))
+        write_json(output / "diagnosis.json", doc)
+        raise
+    doc["summary"] = message
+    write_json(output / "diagnosis.json", doc)
+    text = f"\nDiagnosis ({doc['status']})\n{message}\n"
+    with (output / "report.txt").open("a") as summary:
+        summary.write(text)
+    print(text, end="")
 
 
 def study(args, engine, cfg, output):
@@ -604,6 +698,7 @@ def study(args, engine, cfg, output):
             ExitStack() as resources,
         ):
             work = Path(directory).resolve()
+            adapter = None
             if "command" in cfg:
                 commands = CommandStudy(
                     cfg, work, plan, partial(local_build, cfg), process, checkpoint, write_json
@@ -611,7 +706,9 @@ def study(args, engine, cfg, output):
                 build, sample = commands.prepare, commands.measure
                 description = "Fresh command including process startup"
             else:
-                build, sample = http_backend(engine, cfg, work, output, status, stage, resources)
+                build, sample, adapter = http_backend(
+                    engine, cfg, work, output, status, stage, resources
+                )
                 description = "GET " + cfg["endpoint"]
             stage("prepare isolated checkouts")
             checkouts = build_revisions(repo, work, output, revisions, build, stage)
@@ -619,24 +716,14 @@ def study(args, engine, cfg, output):
                 for row in block["runs"]:
                     checkout = checkouts[revisions[row["arm"]]]
                     sample(checkout, row, output, stage)
-        stage("paired analysis")
-        with (output / "report.txt").open("x+") as summary:
-            print(
-                f"Baseline  {revisions['baseline']}\nCandidate {revisions['candidate']}\n"
-                f"{description} ({cfg['workload_id']})",
-                file=summary,
-                flush=True,
-            )
-            code = run(
-                [engine, "analyze", "manifest.json", "--json", "report.json"],
-                output,
-                120,
-                stdout=summary,
-            )
-            summary.seek(0)
-            print(summary.read(), end="")
-        if code:
-            raise StudyError("native analysis could not issue a decision (see report.json)", code)
+            if args.diagnose:
+                stage("paired analysis")
+                analyze(engine, output, revisions, description, cfg["workload_id"])
+                stage("diagnostic eligibility")
+                diagnose(cfg, output, checkouts, revisions, adapter, sample, stage)
+        if not args.diagnose:
+            stage("paired analysis")
+            analyze(engine, output, revisions, description, cfg["workload_id"])
         checkpoint()
         status.update(state="complete")
     except (StudyError, OSError, ValueError) as error:
@@ -662,7 +749,15 @@ def main():
     )
     parser.add_argument("--baseline", required=True, metavar="REV")
     parser.add_argument("--candidate", required=True, metavar="REV")
-    parser.add_argument("--config", required=True, type=Path, help="explicit trusted JSON configuration")
+    parser.add_argument(
+        "--config",
+        type=Path,
+        default=Path("spe.json"),
+        help="trusted configuration (default: ./spe.json)",
+    )
+    parser.add_argument(
+        "--diagnose", action="store_true", help="investigate a confirmed regression in separate runs"
+    )
     parser.add_argument(
         "--output",
         type=Path,

@@ -108,6 +108,7 @@ class ComposeIntegration(unittest.TestCase):
             cfg,
             "--output",
             self.out,
+            *(["--diagnose"] if self._testMethodName in ("test_regression", "test_control") else []),
         ]
 
     def read(self, name):
@@ -205,7 +206,7 @@ class ComposeIntegration(unittest.TestCase):
         ledger = self.read("environment.json")
         self.assertEqual(ledger["revisions"].keys(), {baseline, candidate})
         self.assertEqual(len(list(self.out.glob("build-*.log"))), len({baseline, candidate}))
-        instances = ledger["instances"]
+        instances = [i for i in ledger["instances"] if i.get("phase") != "diagnostic"]
         self.assertEqual(len(instances), 12)
         self.assertEqual({i["dataset_sha256"] for i in instances}, {ledger["dataset_sha256"]})
         for service in ("db", "app"):
@@ -224,9 +225,44 @@ class ComposeIntegration(unittest.TestCase):
 
     def test_regression(self):
         self.check_completed(self.base, self.slow, "regression")
+        doc = self.read("diagnosis.json")
+        self.assertEqual((doc["status"], doc["suspect"]), ("observed", ["public.orders"]), doc)
+        self.assertEqual(doc["primary_manifest_sha256"], self.read("report.json")["manifest_sha256"])
+        ledger = self.read("environment.json")
+        self.assertEqual(len({r["project"] for r in ledger["instances"]}), 16)
+        self.assertEqual(len({r["containers"]["db"]["id"] for r in ledger["instances"]}), 16)
+        self.assertEqual(len({r["containers"]["db"]["volumes"][0] for r in ledger["instances"]}), 16)
+        self.assertEqual({r["dataset_sha256"] for r in ledger["instances"]}, {ledger["dataset_sha256"]})
+        self.assertEqual(
+            [w["arm"] for w in doc["windows"]], ["baseline", "candidate", "candidate", "baseline"]
+        )
+        for window in doc["windows"]:
+            native = self.read(window["native_result"])
+            self.assertEqual(native["verification"]["status"], "passed")
+            self.assertEqual(window["completed_operations"], self.config["measurement"]["requests"] + 1)
+            shapes = json.dumps(window["statements"])
+            self.assertIn("orders_by_customer" if window["arm"] == "baseline" else "Seq Scan", shapes)
+        row = next(r for r in doc["comparisons"] if r["relations"] == ["public.orders"])
+        self.assertTrue(all(delta > 0 for delta in row["paired_exec_ms_deltas"]))
+        for metrics in row["per_operation"].values():
+            self.assertEqual((metrics["calls"], metrics["rows"]), (1, 1))
+            self.assertGreater(metrics["shared_blks_hit"] + metrics["shared_blks_read"], 0)
+        raw = json.dumps(doc)
+        for private in (
+            "customer_id",
+            "amount_cents",
+            "Filter",
+            "Index Cond",
+            "Query Text",
+            "fixture-only",
+        ):
+            self.assertNotIn(private, raw)
 
     def test_control(self):
         self.check_completed(self.base, self.base, "inconclusive")
+        self.assertEqual(self.read("diagnosis.json")["status"], "skipped")
+        self.assertFalse((self.out / "diagnostics").exists())
+        self.assertEqual(len(self.read("environment.json")["instances"]), 12)
 
     def test_content_mismatch(self):
         self.config["expected_response"] = {"fields": {"/orders": -1}}
