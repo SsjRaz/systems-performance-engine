@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import socket
 import subprocess
 import tempfile
 import unittest
@@ -86,6 +87,19 @@ class Onboarding(unittest.TestCase):
         self.assertNotIn("sensitive.example", out)
         self.assertFalse(self.config.exists())
 
+    def test_external_spring_config_and_required_parameter(self):
+        self.local()
+        path = self.add(
+            "config/site/application.properties", "spring.config.import=https://private.example"
+        )
+        self.assertIn("isolated environment", self.cli("init", ok=False))
+        path.unlink()
+        self.add(
+            "src/main/java/X.java",
+            '@RestController class X { @GetMapping("/read") int read(@RequestParam int id) {return id;} }',
+        )
+        self.assertIn("--endpoint", self.cli("init", "--expect-fields", '{"":1}', ok=False))
+
     def test_manual_doctor(self):
         cfg = json.loads((examples / "git-study/spe.json").read_text())
         self.config.write_text(json.dumps(cfg))
@@ -127,7 +141,12 @@ class Onboarding(unittest.TestCase):
         self.cli("doctor")
         env = dict(os.environ, DOCKER_HOST="unix:///spe-onboarding-no-such-socket")
         env.pop("DOCKER_CONTEXT", None)
-        self.assertIn("Docker probe failed", self.cli("doctor", ok=False, env=env))
+        self.assertIn("Docker daemon", self.cli("doctor", ok=False, env=env))
+        with socket.socket(socket.AF_UNIX) as inactive:
+            endpoint = str(self.root / "inactive.sock")
+            inactive.bind(endpoint)
+            env["DOCKER_HOST"] = "unix://" + endpoint
+            self.assertIn("Docker daemon", self.cli("doctor", ok=False, env=env))
 
 
 if __name__ == "__main__":

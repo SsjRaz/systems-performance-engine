@@ -16,7 +16,7 @@ def checked_path(checkout, path, *, directory=False):
     if not resolved.is_relative_to(checkout) or not (
         resolved.is_dir() if directory else resolved.is_file()
     ):
-        raise ValueError("Compose build inputs, SQL and configuration must exist inside the checkout")
+        raise ValueError("study input must exist inside the checkout with the expected file type")
     return resolved
 
 
