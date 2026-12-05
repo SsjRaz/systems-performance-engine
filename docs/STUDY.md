@@ -145,6 +145,24 @@ The driver witnesses the live binary and dataset metadata in the unprofiled inst
 
 The application user CPU estimates cover the foreground process during the request window, including the preflight. Time blocked on storage or another service belongs outside that estimate. For an eligible comparison `cpu-report.json` contains the native ranking, independent sample counts, paired deltas and stacks. Reproduce it with `spe profile-diff study-results/cpu-profile.json --json -`. Its companion `cpu-timing.json` references the original primary observations and keys their arms by the recorded ELF/runtime hashes and their workload by the dataset hash. `diagnosis.json` links these identities to the original Git revisions. A missing collector, insufficient samples or a receipt mismatch withholds function attribution. Command and JVM workloads have separate measurement contracts.
 
+### Replay the measured examples
+
+On one Linux x86-64 VM the Spring Boot order lookup's median paired latency increased by 462.5% across six unprofiled pairs. PostgreSQL execution for the order lookup averaged 0.216 ms per completed operation on the baseline and 9.712 ms on the candidate in two separate diagnostic pairs. PostgreSQL selected `orders_by_customer` on the baseline and a sequential scan on the candidate. The unchanged control was inconclusive and skipped diagnosis.
+
+In the native freight fixture, the leading sampled suspect was `freight::lookup_rate` at `catalog.cpp:9`. Its estimated self user CPU increased by 1.345 ms per application-confirmed request. The archive contains the source commit and tool identities, the original timing inputs, the sanitized database observations, symbolized CPU captures, replayable reports and their checksums. [Download the measured evidence](../benchmarks/evidence/automated-diagnosis-linux.tar.gz)
+
+```sh
+mkdir -p build/diagnosis-replay
+tar -xzf benchmarks/evidence/automated-diagnosis-linux.tar.gz -C build/diagnosis-replay
+(
+  cd build/diagnosis-replay/automated-diagnosis
+  sha256sum -c SHA256SUMS
+  spe analyze postgres/regression/manifest.json
+  spe analyze postgres/control/manifest.json
+  spe profile-diff native-cpu/native/cpu-profile.json
+)
+```
+
 ## Configure your application
 
 Pass one reviewed JSON file from your working copy. SPE reads it once before resolving the two revisions. Both revisions and their build systems must be trusted because build and startup programs run with your local account permissions. Commands are argument arrays passed directly to executables. Revision selection accepts local Git references and commit IDs.
