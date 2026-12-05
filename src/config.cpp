@@ -247,6 +247,7 @@ std::string_view usage() {
            "  --version          Show version\n"
            "Saved results: spe compare BASELINE.json CANDIDATE.json [options]\n"
            "  spe compare --help shows comparison options.\n"
+           "Study setup: spe init [--help] | spe doctor --config FILE\n"
            "Git revision study: spe study --baseline REV --candidate REV --config FILE [--output DIR]\n"
            "Paired experiments: spe analyze MANIFEST.json [--json PATH|-]\n"
            "CPU diagnostics: spe profile-diff MANIFEST.json [--json PATH|-]\n";

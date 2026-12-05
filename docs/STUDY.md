@@ -2,6 +2,29 @@
 
 Run `spe study --baseline main --candidate HEAD --config spe.json` inside a trusted local application repository. SPE resolves both commits, builds each distinct revision once and measures a read-only HTTP GET on fresh application instances. Choose a local process or a two-service Docker Compose application with PostgreSQL. The terminal report names both commits and gives the paired change, uncertainty interval and advisory verdict.
 
+## Onboard an existing Spring application
+
+From a shell with `spe`, Git, Python 3.10+ and JDK 17 or 21 on PATH, try the independently maintained Spring REST guide. Maven's wrapper downloads its build dependencies on first use.
+
+```sh
+git clone https://github.com/spring-guides/gs-rest-service.git
+cd gs-rest-service
+git switch --detach 1d175bdfdb7c552ec62a78cba29cb2905c6e42ad
+spe init --project complete --expect-fields '{"/content":"Hello, World!"}'
+cat spe.json
+spe doctor
+spe study --baseline 74d0f65df66ba898ee3ce6eaf5ce3ccfc6ce27f9 --candidate HEAD --config spe.json
+```
+
+Two decisions were needed in this repository. `complete` selects the finished application among several examples. The response rule checks the greeting text and allows the request counter to change. SPE discovered both wrappers, selected Maven, found `GET /greeting`, used it for readiness and located the packaged Boot JAR in each checkout. The generated configuration ran unchanged on two upstream commits. All 800 timed requests and 16 correctness preflights passed. The paired result was inconclusive. These commits exercise setup and comparison with the same Maven application code. The same generated file also ran against upstream’s Spring Boot 4.0.0 upgrade at `ccccdcd71c068276d2fc5ccf1e155e26a5614a7c` from the 3.5.3 baseline. All 800 timed GETs and 16 preflights in that separate experiment passed. Its latency interval crossed zero. [Replayable results and generated configuration](../benchmarks/evidence/spring-rest-onboarding.tar.gz)
+
+`init` reads tracked project files, prints detected files and mappings, and labels proposed choices. It creates one private JSON file at `--config` (default `spe.json`) and refuses to overwrite an existing file. Review the commands, target revisions, read-only behavior of the chosen GET and expected public response before running the study. Build scripts and application code execute with your privileges during `study`.
+
+- Select among modules with `--project` and build systems with `--build-system maven|gradle`. The local adapter understands conventional executable Boot JARs under `target/` and `build/libs/`. It binds the application to loopback and starts it with a restricted environment. Local auto-setup declines conventional external data dependencies and config imports.
+- Literal Spring GET mappings, default-profile servlet paths, Actuator health conventions and simple OpenAPI operations can supply endpoint candidates. Use `--endpoint` for a concrete read-only path and `--ready` for a different readiness probe. Provide a known response digest or 1–16 public JSON pointer assertions. SPE does not send discovery requests. Authenticated operations, unresolved parameters, profile-specific routing and custom handlers need a reviewed manual choice.
+- For the two-service Spring/PostgreSQL adapter, SPE inspects the resolved local Compose model, app build, database service, port and tracked seed and fingerprint SQL. Select ambiguous inputs with `--compose`, `--app`, `--database`, `--app-port`, `--seed-sql` and `--verify-sql`. Use paths relative to the Git root. Generated studies verify the Spring JDBC URL points at the disposable service and database in each revision. Review the SQL, application code and any custom connection configuration. Passwords stay out of the generated JSON. In the order-summary fixture, supplying the concrete customer path and expected fields produced a runnable configuration. All 16 measured instances recorded the same logical dataset fingerprint and all 16 projects were cleaned up.
+- YAML discovery uses PyYAML in the Python installation on PATH (`python3-yaml` on Debian/Ubuntu). Compose discovery also requires Docker Compose v2. `spe doctor --config FILE` checks the current checkout, required executables, response policy and measurement bounds. For Compose it validates the model and SQL files and probes the local Unix-socket daemon. Build outputs, other revisions and live responses are verified during the study. Both onboarding commands leave project build scripts, SQL and workloads unexecuted.
+
 ## Try a controlled regression
 
 Paste this block from the SPE repository root with CMake, the SPE build dependencies, Git and Python 3.10+ on your path. It creates a disposable application repository. The second commit adds 12 ms to the lookup and returns the same JSON. The final command runs an unchanged-commit control.

@@ -31,7 +31,7 @@ extern "C" void on_signal(int signal) { received_signal = signal; }
     if (::prctl(PR_SET_CHILD_SUBREAPER, 1L, 0L, 0L, 0L) != 0)
         throw std::system_error(errno, std::generic_category(), "cannot supervise study descendants");
 #endif
-    std::vector<const char*> command{"python3", "-I", "-c", spe::study_script, spe::study_compose, argv[0]};
+    std::vector<const char*> command{"python3", "-I", "-c", spe::study_script, spe::study_compose, spe::onboarding, argv[0], argv[1]};
     command.insert(command.end(), argv + 2, argv + argc);
     command.push_back(nullptr);
     // POSIX exec leaves the argument strings untouched.
@@ -97,7 +97,7 @@ int main(int argc, char** argv) {
         if (!arguments.empty()) {
             const auto command = arguments.front();
             const auto args = std::span<const std::string_view>(arguments).subspan(1);
-            if (command == "study") start_study(argc, argv);
+            if (command == "study" || command == "init" || command == "doctor") start_study(argc, argv);
             if (command == "compare") {
                 return report_command(spe::parse_compare_cli(args), spe::compare_usage(),
                     [](const auto& options) { return spe::compare_saved_results(options); });
