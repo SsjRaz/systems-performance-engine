@@ -2,8 +2,10 @@
 
 import copy
 import json
+import os
 from pathlib import Path
 import sys
+import subprocess
 import tempfile
 import unittest
 
@@ -51,6 +53,51 @@ class ComposeModel(unittest.TestCase):
         self.assertNotIn("name", model["networks"]["default"])
         self.assertNotIn("ports", model["services"]["app"])
         self.assertEqual(model["services"]["db"]["restart"], "no")
+
+    def test_public_fixture_retries_only_confirmed_dependency_failures(self):
+        tool = self.root / "mvn"
+        tool.write_text(
+            '#!/bin/sh\necho "$*" >> calls\nif [ -e attempted ]; then exit "$SECOND"; fi\n'
+            'touch attempted\necho "$FIRST"\nexit 11\n'
+        )
+        tool.chmod(0o755)
+        pause = self.root / "sleep"
+        pause.write_text("#!/bin/sh\nexit 0\n")
+        pause.chmod(0o755)
+        helper = Path(__file__).resolve().parents[1] / "examples/compose-study/build-jar.sh"
+        central = "central (https://repo.maven.apache.org/maven2)"
+        parent = "org.springframework.boot:spring-boot-starter-parent:pom:3.5.8"
+        for i, (message, second, expected, calls) in enumerate(
+            (
+                (f"[ERROR] Could not find artifact {parent} in {central}", 0, 0, 2),
+                (
+                    f"[ERROR] Could not transfer artifact other from/to {central}: status code: 429, reason phrase: Too Many Requests",
+                    9,
+                    9,
+                    2,
+                ),
+                (f"[ERROR] Could not find artifact example:missing:pom:1 in {central}", 0, 11, 1),
+                (
+                    f"[WARNING] Could not find artifact {parent} in {central}\n[ERROR] COMPILATION ERROR",
+                    0,
+                    11,
+                    1,
+                ),
+            )
+        ):
+            work = self.root / str(i)
+            work.mkdir()
+            env = dict(
+                os.environ,
+                PATH=str(self.root) + os.pathsep + os.environ["PATH"],
+                FIRST=message,
+                SECOND=str(second),
+            )
+            result = subprocess.run(["sh", helper], cwd=work, env=env, capture_output=True)
+            self.assertEqual(result.returncode, expected, result.stderr)
+            self.assertEqual(
+                (work / "calls").read_text().splitlines(), ["-U -B -ntp -DskipTests package"] * calls
+            )
 
     def test_identical_revision_with_directional_timing_skips_collection(self):
         primary = {"verdict": "regression", "manifest_sha256": "a" * 64}
