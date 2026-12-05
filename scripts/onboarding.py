@@ -107,9 +107,25 @@ def docker_health():
         )
     if not host.startswith("unix://"):
         raise ValueError("a local Unix-socket Docker daemon is required")
+    socket_path = Path(host.removeprefix("unix://"))
+    if not socket_path.is_absolute() or not socket_path.is_socket():
+        raise ValueError("local Docker daemon socket is unavailable")
     env = dict(os.environ, DOCKER_HOST=host)
     env.pop("DOCKER_CONTEXT", None)
-    checked_command(["docker", "info", "--format", "{{.ServerVersion}}"], env)
+    # Some Docker clients return success for a formatted info request even when
+    # no server answered. Pin the host and require actual server-side metadata.
+    try:
+        server = json.loads(
+            checked_command(["docker", "--host", host, "version", "--format", "{{json .Server}}"], env)
+        )
+    except ValueError as error:
+        raise ValueError("local Docker daemon did not return server metadata") from error
+    if (
+        not isinstance(server, dict)
+        or not isinstance(server.get("Version"), str)
+        or not server["Version"].strip()
+    ):
+        raise ValueError("local Docker daemon did not return a server version")
     checked_command(["docker", "compose", "version", "--short"], env)
 
 
@@ -119,26 +135,37 @@ def boot_jar(project):
         for path in project.glob(pattern):
             if not path.resolve().is_relative_to(project):
                 continue
-            with zipfile.ZipFile(path) as jar:
-                try:
+            try:
+                with zipfile.ZipFile(path) as jar:
                     manifest = jar.read("META-INF/MANIFEST.MF")
-                except KeyError:
-                    continue
-                if b"\nStart-Class:" in manifest and b"\nMain-Class:" in manifest:
-                    choices.append(path)
+            except (KeyError, zipfile.BadZipFile):
+                continue
+            if b"\nStart-Class:" in manifest and b"\nMain-Class:" in manifest:
+                choices.append(path)
     if len(choices) != 1:
         raise ValueError("expected one executable Spring Boot jar in target/ or build/libs/")
     return choices[0]
+
+
+def spring_directories(project):
+    resources = project / "src/main/resources"
+    # Spring gives external config directories precedence over packaged resources.
+    paths = [resources, resources / "config", project, project / "config"]
+    paths.extend(sorted((project / "config").glob("*/")))
+    for path in paths:
+        if path.is_dir():
+            if not path.resolve().is_relative_to(project):
+                raise ValueError("Spring configuration must stay inside the project")
+            yield path
 
 
 def check_local_spring(project):
     # Fail closed for conventional data clients, profile imports and external configuration.
     # Trusted custom application code still requires review before a study.
     paths = [project / name for name in BUILDS if (project / name).is_file()]
-    resources = project / "src/main/resources"
-    if resources.is_dir():
+    for base in spring_directories(project):
         paths.extend(
-            p for p in resources.rglob("application*") if p.suffix in (".properties", ".yaml", ".yml")
+            p for p in base.glob("application*") if p.suffix in (".properties", ".yaml", ".yml")
         )
     for p in paths:
         if not p.resolve().is_relative_to(project) or re.search(
@@ -196,7 +223,7 @@ def api_routes(path):
         if not isinstance(name, str) or not LITERAL.fullmatch(name) or not isinstance(ops, dict):
             continue
         get = ops.get("get")
-        if not isinstance(get, dict) or get.get("security", doc.get("security")):
+        if not isinstance(get, dict) or "requestBody" in get or get.get("security", doc.get("security")):
             continue
         params = [ops.get("parameters", []), get.get("parameters", [])]
         if any(
@@ -235,7 +262,14 @@ def java_routes(files):
             if not match:
                 continue
             prefix = match[1]
-        for suffix in re.findall("@GetMapping" + pattern, body):
+        for getter in re.finditer("@GetMapping" + pattern, body):
+            signature = body[getter.end() :].split("{", 1)[0]
+            if "@RequestBody" in signature or any(
+                not re.search(r"defaultValue\s*=|required\s*=\s*false", annotation)
+                for annotation in re.findall(r"@Request(?:Param|Header)(?:\s*\(([^)]*)\))?", signature)
+            ):
+                continue
+            suffix = getter[1]
             route = "/" + "/".join(s.strip("/") for s in (prefix, suffix) if s.strip("/"))
             if LITERAL.fullmatch(route):
                 routes.add(route)
@@ -252,7 +286,7 @@ def spring_settings(project):
         "management.server.port",
     }
     values = {}
-    for base in (project, project / "config", project / "src/main/resources"):
+    for base in spring_directories(project):
         for name in ("application.properties", "application.yaml", "application.yml"):
             path = base / name
             if not path.is_file():
@@ -279,6 +313,8 @@ def select_project(root, files, requested):
         if base not in projects:
             raise ValueError("selected project needs a tracked build descriptor or Compose file")
         return base
+    if not projects:
+        raise ValueError("no tracked Maven, Gradle or Compose project found")
     if projects == {root}:
         return root
     choice = single(
