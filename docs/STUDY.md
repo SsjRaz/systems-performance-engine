@@ -1,6 +1,6 @@
 # Compare two Git revisions
 
-Run `spe study --baseline main --candidate HEAD --config spe.json` inside a trusted local application repository. SPE resolves both commits, builds each distinct revision once and measures a read-only HTTP GET on fresh application processes. The terminal report names both commits and gives the paired change, uncertainty interval and advisory verdict.
+Run `spe study --baseline main --candidate HEAD --config spe.json` inside a trusted local application repository. SPE resolves both commits, builds each distinct revision once and measures a read-only HTTP GET on fresh application instances. Choose a local process or a two-service Docker Compose application with PostgreSQL. The terminal report names both commits and gives the paired change, uncertainty interval and advisory verdict.
 
 ## Try a controlled regression
 
@@ -31,6 +31,62 @@ Paste this block from the SPE repository root with CMake, the SPE build dependen
 
 The default example sends 24 timed GETs per fresh process. Across eight pairs, the delayed commit should show a regression. For the unchanged control an interval crossing the 10% threshold band gives an inconclusive verdict. Host load affects both measurements. [Example configuration](../examples/git-study/spe.json) · [Paired analysis method](REGRESSION.md)
 
+## Compare a Compose application
+
+The example measures a Spring Boot order-summary endpoint backed by PostgreSQL 16. A customer has 240 of the 240,000 seeded orders. The baseline can look up those orders by index. The second commit changes the predicate to `customer_id + 0 = ?`, which returns the same 240 orders and makes PostgreSQL scan the table. [Application and study configuration](../examples/compose-study) · [Query](../examples/compose-study/src/main/resources/summary.sql)
+
+Run this from the SPE repository root with Git, Python 3.10+, CMake, the native build dependencies and a local Docker daemon with Compose v2 and BuildKit. The first image build downloads Maven dependencies. The commands create a temporary Git repository with two actual commits and run both comparisons.
+
+```sh
+(
+  set -eu
+  cmake -S . -B build/release -DCMAKE_BUILD_TYPE=Release
+  cmake --build build/release --target spe --parallel 2
+  spe="$PWD/build/release/spe"
+  demo=$(mktemp -d)
+  cp -R examples/compose-study/. "$demo"
+  cd "$demo"
+  git init -qb main
+  git config user.name "SPE demo"
+  git config user.email "demo@example.invalid"
+  git add .
+  git commit -qm "Index customer order summaries"
+  git switch -qc slower
+  query=src/main/resources/summary.sql
+  sed 's/WHERE customer_id =/WHERE customer_id + 0 =/' "$query" > "$query.tmp"
+  mv "$query.tmp" "$query"
+  git commit -qam "Compute the predicate on every order"
+
+  "$spe" study --baseline main --candidate HEAD --config spe.json --output changed
+  "$spe" study --baseline main --candidate main --config spe.json --output control
+)
+```
+
+For an existing application, keep its versioned Compose file and Dockerfile. Add a `compose` object to your study configuration in place of the local `build` and `start` fields. Keep the same readiness path, read-only endpoint, native response rule and measurement settings.
+
+```json
+"compose": {
+  "file": "compose.yaml", "app": "app", "app_port": 8080, "database": "db",
+  "seed_sql": "db/seed.sql", "verify_sql": "db/verify.sql",
+  "user": "study", "dbname": "orders"
+}
+```
+
+Paths are relative to each revision's checkout. The application needs a local Dockerfile build, and the database needs an image containing `psql`, a project-local named data volume and an enabled healthcheck. Use a check that succeeds when the final server accepts connections. `user` and `dbname` default to `postgres`. Configure database access inside the Compose application so that `psql` can connect noninteractively from the database container. Pin database and base image digests and application dependency versions when replaying a study across hosts. [Example Compose file](../examples/compose-study/compose.yaml)
+
+SPE runs the following lifecycle for each entry in the predeclared pair order.
+
+1. Start a fresh, uniquely named project with an empty PostgreSQL volume. Wait for the database healthcheck, then run the seed SQL in one transaction. The seed can create the schema and insert fixtures. This version seeds before starting the application.
+2. Launch the revision's application image. Publish its configured container port on the same loopback port for both arms. Wait for a native GET to the readiness path. Run the verification SQL in a read-only transaction. It must return one stable, nonempty fingerprint row covering the data that matters to the workload. Both revisions must provide identical seed and verification scripts and use the same resolved database image.
+3. Run the existing untimed native response preflight and timed requests. Check the dataset fingerprint again and verify the service identities after measurement. A mismatch stops the study before paired analysis. The example hashes every order in primary-key order. [Seed SQL](../examples/compose-study/db/seed.sql) · [Fingerprint SQL](../examples/compose-study/db/verify.sql)
+4. Remove that project's containers, volumes and networks. SPE also releases its temporary application image tags at study exit. The Docker layer cache and downloaded registry images can be reused. Ctrl-C and SIGTERM use the same project-scoped teardown.
+
+This backend supports two trusted services on a local Unix-socket Docker daemon. Versioned Compose environment settings, commands, local build arguments and healthchecks can vary by revision. SPE assigns project-local resource names and exposes only the application port on loopback. Shared or external volumes and networks, host bind mounts, fixed container names, extra services and remote build contexts are outside this initial scope. Compose files, Dockerfiles and SQL execute with your local Docker permissions and must be reviewed.
+
+`environment.json` records the Docker and Compose versions, Git revisions, application and database image identities, Compose configuration and SQL hashes, observed dataset fingerprints, per-run container and volume identities, and teardown status. Use it alongside `manifest.json`, the native per-run JSON files and `report.json`. A fresh volume isolates database contents. The example's fingerprint query reads every row before timing, so the results describe a warmed dataset. Host load and application warmup can still affect latency.
+
+To exercise the full Compose integration suite, add `-DSPE_TEST_COMPOSE=ON` when configuring the SPE build. Build the engine and run `ctest --test-dir build/release -R compose_postgres_study --output-on-failure`. A local Docker daemon is required when this test is enabled. The suite saves both study reports and the PostgreSQL execution plans under `build/release/test-results/compose/`.
+
 ## Configure your application
 
 Pass one reviewed JSON file from your working copy. SPE reads it once before resolving the two revisions. Both revisions and their build systems must be trusted because build and startup programs run with your local account permissions. Commands are argument arrays passed directly to executables. Revision selection accepts local Git references and commit IDs.
@@ -48,7 +104,7 @@ Pass one reviewed JSON file from your working copy. SPE reads it once before res
 
 Use `pairs` (6–100), `requests`, `concurrency`, `timeout_ms`, `metric` and `meaningful_change_percent` to adjust the measurement. The other supported metrics are `p95_latency_ms` and `successful_rps`. An optional unsigned 32-bit `seed` repeats the randomized, balanced arm order. The plan records the chosen order before either build starts. [Example with these field names](../examples/git-study/spe.json)
 
-Each distinct commit gets a detached checkout in a temporary local clone. Each run gets a new process group and an empty directory in `SPE_INSTANCE_DIR` and `TMPDIR`. Keep the measured endpoint read-only and put transient service state there. Builds and versioned input files are shared by fresh starts of the same revision. Provision any external services and identical test data before the study.
+Each distinct commit gets a detached checkout in a temporary local clone. With a local-process study, each run gets a new process group and an empty directory in `SPE_INSTANCE_DIR` and `TMPDIR`. Keep the measured endpoint read-only and put transient service state there. Builds and versioned input files are shared by fresh starts of the same revision. Local-process studies require you to provision external services and identical test data.
 
 ## Read the results
 

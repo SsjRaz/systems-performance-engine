@@ -1,0 +1,15 @@
+{
+  "schema_version": 1,
+  "workload_id": "customer-order-summary-v1",
+  "compose": {
+    "file": "compose.yaml", "app": "app", "database": "db", "app_port": 8080,
+    "seed_sql": "db/seed.sql", "verify_sql": "db/verify.sql", "user": "study", "dbname": "orders"
+  },
+  "readiness": {"path": "/ready", "timeout_ms": 60000},
+  "endpoint": "/customers/42/summary",
+  "expected_response": {"fields": {"/orders": 240, "/cents": 10920}},
+  "measurement": {
+    "pairs": 6, "requests": 36, "concurrency": 1, "timeout_ms": 3000,
+    "metric": "mean_latency_ms", "meaningful_change_percent": 25, "seed": 581
+  }
+}

@@ -1,7 +1,8 @@
 """Local Git study orchestration, embedded in the spe executable by CMake."""
 
 import argparse
-from contextlib import contextmanager
+from contextlib import contextmanager, ExitStack
+from functools import partial
 import json
 import os
 from pathlib import Path
@@ -16,6 +17,8 @@ import subprocess
 import sys
 import tempfile
 import time
+
+from study_compose import ComposeStudy
 
 
 class StudyError(Exception):
@@ -72,13 +75,13 @@ def load_config(path):
         cfg = json.loads(raw, object_pairs_hook=unique_keys)
     except (ValueError, RecursionError) as error:
         raise StudyError("invalid study configuration JSON", 2) from error
+    compose = isinstance(cfg, dict) and "compose" in cfg
     fields(
         cfg,
         (
             "schema_version",
             "workload_id",
-            "build",
-            "start",
+            *(("compose",) if compose else ("build", "start")),
             "readiness",
             "endpoint",
             "expected_response",
@@ -91,15 +94,45 @@ def load_config(path):
         and re.fullmatch(r"[A-Za-z0-9._-]{1,80}", cfg["workload_id"]),
         "workload_id must be a public identifier of 1..80 characters",
     )
-    require(isinstance(cfg["build"], list), "build must be a list of commands")
-    for cmd in [*cfg["build"], cfg["start"]]:
-        require(
-            isinstance(cmd, list)
-            and cmd
-            and all(isinstance(arg, str) and "\0" not in arg for arg in cmd)
-            and cmd[0],
-            "commands must be argument arrays with an executable",
+    if compose:
+        backend = cfg["compose"]
+        fields(
+            backend,
+            ("file", "app", "database", "app_port", "seed_sql", "verify_sql"),
+            ("user", "dbname"),
         )
+        integer(backend, "app_port", 1, 65535)
+        backend.setdefault("user", "postgres")
+        backend.setdefault("dbname", "postgres")
+        for key in ("app", "database", "user", "dbname"):
+            require(
+                isinstance(backend[key], str)
+                and re.fullmatch(r"[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,62}", backend[key]),
+                f"invalid Compose {key}",
+            )
+        require(
+            backend["app"] != backend["database"], "application and database must be separate services"
+        )
+        for key in ("file", "seed_sql", "verify_sql"):
+            value = backend[key]
+            require(
+                isinstance(value, str)
+                and value
+                and "\0" not in value
+                and not Path(value).is_absolute()
+                and ".." not in Path(value).parts,
+                f"{key} must be a checkout-relative path",
+            )
+    else:
+        require(isinstance(cfg["build"], list), "build must be a list of commands")
+        for cmd in [*cfg["build"], cfg["start"]]:
+            require(
+                isinstance(cmd, list)
+                and cmd
+                and all(isinstance(arg, str) and "\0" not in arg for arg in cmd)
+                and cmd[0],
+                "commands must be argument arrays with an executable",
+            )
     route(cfg["endpoint"])
     ready = cfg["readiness"]
     fields(ready, ("path",), ("timeout_ms",))
@@ -163,13 +196,23 @@ def checkpoint():
 
 
 @contextmanager
-def process(argv, cwd, *, stdout=subprocess.DEVNULL, stderr=subprocess.STDOUT, env=None):
-    checkpoint()
+def process(
+    argv,
+    cwd,
+    *,
+    stdin=None,
+    stdout=subprocess.DEVNULL,
+    stderr=subprocess.STDOUT,
+    env=None,
+    cleanup=False,
+):
+    if not cleanup:
+        checkpoint()
     child = subprocess.Popen(
         argv,
         cwd=cwd,
         env=env,
-        stdin=subprocess.DEVNULL,
+        stdin=subprocess.DEVNULL if stdin is None else stdin,
         stdout=stdout,
         stderr=stderr,
         start_new_session=True,
@@ -202,11 +245,12 @@ def alive(server):
         raise StudyError(f"application exited with status {server.returncode}")
 
 
-def run(argv, cwd, timeout, *, server=None, **options):
-    with process(argv, cwd, **options) as child:
+def run(argv, cwd, timeout, *, server=None, cleanup=False, **options):
+    with process(argv, cwd, cleanup=cleanup, **options) as child:
         deadline = time.monotonic() + timeout
         while True:
-            checkpoint()
+            if not cleanup:
+                checkpoint()
             alive(server)
             remaining = deadline - time.monotonic()
             if remaining <= 0:
@@ -215,7 +259,8 @@ def run(argv, cwd, timeout, *, server=None, **options):
                 code = child.wait(timeout=min(remaining, 0.1))
             except subprocess.TimeoutExpired:
                 continue
-            checkpoint()
+            if not cleanup:
+                checkpoint()
             alive(server)
             return code
 
@@ -281,7 +326,14 @@ def make_plan(cfg, revisions):
     )
 
 
-def build_revisions(repo, work, output, revisions, cfg, stage):
+def local_build(cfg, checkout, stream):
+    for command in cfg["build"]:
+        code = run(command, checkout, cfg["build_timeout_s"], stdout=stream, env=checkout_environment())
+        if code:
+            raise StudyError(f"build command exited with status {code}")
+
+
+def build_revisions(repo, work, output, revisions, build, stage):
     private = work / "source.git"
     git(work, "clone", "--quiet", "--bare", "--shared", "--template=", "--", repo, private)
     checkouts = {}
@@ -291,13 +343,8 @@ def build_revisions(repo, work, output, revisions, cfg, stage):
         git(private, "worktree", "add", "--quiet", "--detach", "--", checkout, revision)
         log = output / f"build-{revision}.log"
         with log.open("xb") as stream:
-            for index, command in enumerate(cfg["build"], 1):
-                stage(f"build {revision[:12]} step {index} ({log.name})")
-                code = run(
-                    command, checkout, cfg["build_timeout_s"], stdout=stream, env=checkout_environment()
-                )
-                if code:
-                    raise StudyError(f"build command exited with status {code}")
+            stage(f"build {revision[:12]} ({log.name})")
+            build(checkout, stream)
         checkouts[revision] = checkout
     return checkouts
 
@@ -342,7 +389,7 @@ def wait_ready(engine, server, origin, ready, work):
 
 
 @contextmanager
-def local_instance(engine, checkout, work, cfg, port, log):
+def local_instance(cfg, work, checkout, port, _name, log, ready):
     origin = f"http://127.0.0.1:{port}"
     command = [arg.replace("{port}", str(port)) for arg in cfg["start"]]
     with tempfile.TemporaryDirectory(dir=work) as instance:
@@ -351,19 +398,21 @@ def local_instance(engine, checkout, work, cfg, port, log):
         )
         available_port(port)
         with process(command, checkout, env=env, stdout=log) as server:
-            wait_ready(engine, server, origin, cfg["readiness"], work)
+            ready(server, origin)
             yield server, origin
         # A foreground command must release its listener when its group stops.
         available_port(port)
 
 
-def measure(engine, checkout, work, output, row, cfg, port, policy, stage):
+def measure(engine, checkout, work, output, row, cfg, port, policy, stage, instance):
     name = row["instance"]
     settings = cfg["measurement"]
     stage(f"{name} startup ({name}.log)")
     with (
         (output / (name + ".log")).open("xb") as log,
-        local_instance(engine, checkout, work, cfg, port, log) as (server, origin),
+        instance(
+            checkout, port, name, log, partial(wait_ready, engine, ready=cfg["readiness"], work=work)
+        ) as (server, origin),
     ):
         stage(f"{name} measurement ({name}.log)")
         result = output / row["result"]
@@ -397,7 +446,10 @@ def study(args, engine, cfg, output):
         }
         plan = make_plan(cfg, revisions)
         write_json(output / "manifest.json", plan)
-        with tempfile.TemporaryDirectory(prefix="spe-study-work-") as directory:
+        with (
+            tempfile.TemporaryDirectory(prefix="spe-study-work-") as directory,
+            ExitStack() as resources,
+        ):
             work = Path(directory).resolve()
             policy = work / "policy.json"
             policy.touch(mode=0o600, exist_ok=False)
@@ -407,15 +459,22 @@ def study(args, engine, cfg, output):
                     stream,
                     allow_nan=False,
                 )
-            stage("prepare isolated checkouts")
-            checkouts = build_revisions(repo, work, output, revisions, cfg, stage)
             stage("select local application port")
             port = available_port(cfg["port"])
             status["port"] = port
+            if "compose" in cfg:
+                backend = resources.enter_context(ComposeStudy(cfg, work, output, run, write_json))
+                build = partial(backend.prepare, port=port)
+                instance = backend.instance
+            else:
+                build = partial(local_build, cfg)
+                instance = partial(local_instance, cfg, work)
+            stage("prepare isolated checkouts")
+            checkouts = build_revisions(repo, work, output, revisions, build, stage)
             for block in plan["blocks"]:
                 for row in block["runs"]:
                     checkout = checkouts[revisions[row["arm"]]]
-                    measure(engine, checkout, work, output, row, cfg, port, policy, stage)
+                    measure(engine, checkout, work, output, row, cfg, port, policy, stage, instance)
         stage("paired analysis")
         with (output / "report.txt").open("x+") as summary:
             print(
