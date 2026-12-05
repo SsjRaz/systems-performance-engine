@@ -408,24 +408,36 @@ class ComposeStudy(ExitStack):
             time.sleep(min(0.2, max(0, deadline - time.monotonic())))
         raise ValueError("PostgreSQL readiness timed out")
 
-    def sql(self, database_id, path, log, *, verify=False):
+    def psql(self, database_id, *, options=None):
         cfg = self.settings
-        args = [
-            "exec",
-            "-i",
+        # libpq can use PGHOSTADDR even with a socket host. Clear connection-service
+        # overrides inherited from the image and use this container's default Unix socket.
+        args = ["exec", "-i"]
+        if options is not None:
+            args.extend(["-e", "PGOPTIONS=" + options])
+        return args + [
             database_id,
+            "env",
+            "-u",
+            "PGHOST",
+            "-u",
+            "PGHOSTADDR",
+            "-u",
+            "PGSERVICE",
             "psql",
             "-X",
             "-w",
             "-qAt",
             "-v",
             "ON_ERROR_STOP=1",
-            "--single-transaction",
             "-U",
             cfg["user"],
             "-d",
             cfg["dbname"],
         ]
+
+    def sql(self, database_id, path, log, *, verify=False):
+        args = [*self.psql(database_id), "--single-transaction"]
         if verify:
             args += ["-c", "SET TRANSACTION READ ONLY"]
         with path.open("rb") as source:
@@ -458,11 +470,12 @@ class ComposeStudy(ExitStack):
                 time.sleep(0.25)
 
     @contextmanager
-    def instance(self, checkout, port, name, log, ready):
+    def instance(self, checkout, port, name, log, ready, *, observer=None):
         cfg = self.settings
         revision = checkout.name
         project = self.prefix + "-" + name
-        compose = ["compose", "-p", project, "-f", str(self.models[revision])]
+        model = observer.model(revision) if observer else self.models[revision]
+        compose = ["compose", "-p", project, "-f", str(model)]
         if self.resources(project, log):
             raise ValueError("study project already exists")
         row = {
@@ -472,6 +485,8 @@ class ComposeStudy(ExitStack):
             "seeded": False,
             "cleaned": False,
         }
+        if observer:
+            row["phase"] = "diagnostic"
         self.ledger["instances"].append(row)
         self.save()
         try:
@@ -491,7 +506,11 @@ class ComposeStudy(ExitStack):
             if self.ledger.setdefault("dataset_sha256", row["dataset_sha256"]) != row["dataset_sha256"]:
                 raise ValueError("measured instances have different PostgreSQL contents")
             self.save()
+            if observer:
+                cursor = observer.before(row, database_id, log)
             yield None, origin
+            if observer:
+                observer.after(row, database_id, log, cursor)
             if self.sql(database_id, verifier, log, verify=True) != row["dataset_sha256"]:
                 raise ValueError("PostgreSQL contents changed during measurement")
             if self.snapshot(compose, project, revision, log) != row["containers"]:

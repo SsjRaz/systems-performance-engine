@@ -2,14 +2,17 @@
 
 import copy
 import json
+import os
 from pathlib import Path
 import sys
+import subprocess
 import tempfile
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
-from study import load_config, StudyError
+from study import diagnose, load_config, StudyError
 from study_compose import checked_path, disposable_model
+from study_diagnosis import plan_shape, relations
 
 
 class ComposeModel(unittest.TestCase):
@@ -51,6 +54,68 @@ class ComposeModel(unittest.TestCase):
         self.assertNotIn("ports", model["services"]["app"])
         self.assertEqual(model["services"]["db"]["restart"], "no")
 
+    def test_public_fixture_retries_only_confirmed_dependency_failures(self):
+        tool = self.root / "mvn"
+        tool.write_text(
+            '#!/bin/sh\necho "$*" >> calls\nif [ -e attempted ]; then exit "$SECOND"; fi\n'
+            'touch attempted\necho "$FIRST"\nexit 11\n'
+        )
+        tool.chmod(0o755)
+        pause = self.root / "sleep"
+        pause.write_text("#!/bin/sh\nexit 0\n")
+        pause.chmod(0o755)
+        helper = Path(__file__).resolve().parents[1] / "examples/compose-study/build-jar.sh"
+        central = "central (https://repo.maven.apache.org/maven2)"
+        parent = "org.springframework.boot:spring-boot-starter-parent:pom:3.5.8"
+        for i, (message, second, expected, calls) in enumerate(
+            (
+                (f"[ERROR] Could not find artifact {parent} in {central}", 0, 0, 2),
+                (
+                    f"[ERROR] Could not transfer artifact other from/to {central}: status code: 429, reason phrase: Too Many Requests",
+                    9,
+                    9,
+                    2,
+                ),
+                (f"[ERROR] Could not find artifact example:missing:pom:1 in {central}", 0, 11, 1),
+                (
+                    f"[WARNING] Could not find artifact {parent} in {central}\n[ERROR] COMPILATION ERROR",
+                    0,
+                    11,
+                    1,
+                ),
+            )
+        ):
+            work = self.root / str(i)
+            work.mkdir()
+            env = dict(
+                os.environ,
+                PATH=str(self.root) + os.pathsep + os.environ["PATH"],
+                FIRST=message,
+                SECOND=str(second),
+            )
+            result = subprocess.run(["sh", helper], cwd=work, env=env, capture_output=True)
+            self.assertEqual(result.returncode, expected, result.stderr)
+            self.assertEqual(
+                (work / "calls").read_text().splitlines(), ["-U -B -ntp -DskipTests package"] * calls
+            )
+
+    def test_identical_revision_with_directional_timing_skips_collection(self):
+        primary = {"verdict": "regression", "manifest_sha256": "a" * 64}
+        (self.root / "report.json").write_text(json.dumps(primary))
+        diagnose(
+            {"workload_id": "control"},
+            self.root,
+            {},
+            dict(baseline="same", candidate="same"),
+            None,
+            None,
+            None,
+        )
+        result = json.loads((self.root / "diagnosis.json").read_bytes())
+        self.assertEqual((result["primary_verdict"], result["status"]), ("regression", "skipped"))
+        self.assertFalse((self.root / "diagnostics").exists())
+        self.assertEqual(json.loads((self.root / "report.json").read_bytes()), primary)
+
     def test_reject_shared_resources(self):
         for path, override in [
             (("volumes", "data"), {"name": "live-orders"}),
@@ -82,6 +147,37 @@ class ComposeModel(unittest.TestCase):
         (self.checkout / "seed.sql").symlink_to(outside)
         with self.assertRaises(ValueError):
             checked_path(self.checkout, "seed.sql")
+
+    def test_diagnostic_export_uses_only_plan_structure(self):
+        shape = plan_shape(
+            {
+                "Node Type": "Aggregate",
+                "Output": ["'private-value'"],
+                "Plans": [
+                    {
+                        "Node Type": "Index Scan",
+                        "Schema": "public",
+                        "Relation Name": "orders",
+                        "Index Name": "orders_by_customer",
+                        "Index Cond": "(customer = 'private-value')",
+                        "Alias": "private-value",
+                        "Filter": "private-value",
+                        "Output": ["private-value"],
+                    }
+                ],
+            }
+        )
+        self.assertEqual(relations(shape), {"public.orders"})
+        self.assertEqual(
+            shape["children"][0],
+            {
+                "node": "Index Scan",
+                "schema": "public",
+                "relation": "orders",
+                "index": "orders_by_customer",
+            },
+        )
+        self.assertNotIn("private-value", json.dumps(shape))
 
     def test_config_selects_one_backend(self):
         example = Path(__file__).resolve().parents[1] / "examples/compose-study/spe.json"
