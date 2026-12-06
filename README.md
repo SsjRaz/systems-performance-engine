@@ -2,6 +2,8 @@
 
 Systems Performance Engine (SPE) is a C++20 command-line tool for running concurrent HTTP and HTTPS workloads and comparing backend service performance.
 
+[Install the developer preview and run your first study](docs/DEVELOPER-PREVIEW.md) · [Read an example PostgreSQL diagnosis](docs/reports/postgresql-order-lookup.md)
+
 ## Why one Meilisearch query took twice as long after an upgrade
 
 On an AMD EPYC host, a federated search took **3.26 ms on Meilisearch v1.41.0** and **7.37 ms on v1.42.0**. SPE replayed `POST /multi-search` with the filter `articleNumber IN ['1', '2', …, '1000']` across two catalogs of 100,000 products each. Both releases returned the same 20 hits in the same order. [Query body](https://github.com/SsjRaz/systems-performance-engine/blob/d51983436d0dc6865a1e6b00eaea75e77f9a5dfd/benchmarks/oss/meilisearch_bench.py#L47-L54)
