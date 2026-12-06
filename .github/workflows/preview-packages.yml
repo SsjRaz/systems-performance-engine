@@ -84,7 +84,10 @@ jobs:
           name: preview-install-test
       - name: Install, run an unprivileged study and uninstall
         run: |
-          test ! -d .git && ! command -v spe && ! command -v cmake
+          trap 'echo "::error title=Package install step::Failed at shell line $LINENO ($BASH_COMMAND)"' ERR
+          test ! -d .git
+          test -z "$(command -v spe)"
+          test -z "$(command -v cmake)"
           sha256sum -c spe-linux-x86_64.deb.sha256
           apt-get update
           DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends ./spe-linux-x86_64.deb
@@ -113,9 +116,10 @@ jobs:
           python-version: '3.12'
       - name: Install, run a study outside the checkout and uninstall
         run: |
+          trap 'echo "::error title=Package install step::Failed at shell line $LINENO ($BASH_COMMAND)"' ERR
           test ! -d .git && test "$(uname -m)" = arm64
           export PATH="$HOME/.local/bin:$(dirname "$(command -v python3)"):/usr/bin:/bin:/usr/sbin:/sbin"
-          ! command -v spe
+          test -z "$(command -v spe)"
           shasum -a 256 -c spe-macos-arm64.tar.gz.sha256
           tar -xzf spe-macos-arm64.tar.gz
           mkdir -p "$HOME/.local/bin"

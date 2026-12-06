@@ -1,11 +1,13 @@
 """Exercise an installed package in a fresh application checkout using its shipped example."""
 
 import json
+import os
 from pathlib import Path
 import shutil
 import subprocess
 import sys
 import tempfile
+import traceback
 
 
 def main():
@@ -16,8 +18,17 @@ def main():
         shutil.copytree(docs / "git-study", repo)
 
         def run(*argv, output=False):
-            return subprocess.run(argv, cwd=repo, text=True, stdout=subprocess.PIPE if output else None,
-                                  check=True).stdout
+            result = subprocess.run(argv, cwd=repo, text=True, capture_output=True)
+            if result.returncode:
+                detail = result.stdout[-1700:] + result.stderr[-1700:]
+                if argv[:2] == ("spe", "study"):
+                    status = out / "status.json"
+                    if status.exists():
+                        detail += "\n" + status.read_text()[-600:]
+                raise RuntimeError(f"{argv[:2]} exited {result.returncode}\n{detail}")
+            if not output:
+                print(result.stdout, end="")
+            return result.stdout
 
         assert run("spe", "--version", output=True).strip() == "Systems Performance Engine " + identity["version"]
         assert "--expect-fields" in run("spe", "init", "--help", output=True)
@@ -39,10 +50,19 @@ def main():
             assert result["counts"]["successes"] == cfg["requests"]
             assert result["verification"]["status"] == "passed"
             revision = result["engine"]["source_revision"]
-            assert len(revision) >= 7 and identity["source_commit"].startswith(revision), revision
+            assert len(revision) >= 7 and identity["source_commit"].startswith(revision), (
+                f"Binary recorded {revision}, package recorded {identity['source_commit']}"
+            )
         assert not run("git", "status", "--porcelain", output=True)
         print(f"Installed CLI verified {len(runs)} preflights and {len(runs) * cfg['requests']} timed GETs.")
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except Exception:
+        if os.environ.get("GITHUB_ACTIONS") == "true":
+            # Only the shipped, public fixture is run here.
+            detail = traceback.format_exc()[-3500:].replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+            print("::error title=Installed preview verification::" + detail, flush=True)
+        raise

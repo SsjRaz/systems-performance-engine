@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # Package a native Release build made from the current checkout.
 set -euo pipefail
+# Package files must also be readable when the build user has a private umask.
+umask 022
 binary=${1:?pass the built spe executable}
 out=${2:?pass an output directory}
 root=$(git rev-parse --show-toplevel)
@@ -47,7 +49,8 @@ install -m 0755 "$binary" "$bindir/spe"
 install -m 0644 "$root/LICENSE" "$docs/copyright"
 install -m 0644 "$root/third_party/nlohmann/LICENSE.MIT" "$docs/nlohmann-json.LICENSE"
 install -m 0644 "$root/docs/reports/postgresql-order-lookup.md" "$docs/example-report.md"
-cp -R "$root/examples/git-study" "$docs/git-study"
+mkdir -p "$docs/git-study"
+git -C "$root" archive --format=tar HEAD:examples/git-study | tar -xf - -C "$docs/git-study"
 printf 'version=%s\nsource_commit=%s\nsource_tree=%s\n' "$version" "$commit" "$tree" > "$docs/BUILD-INFO"
 if [[ "$name" == *.deb ]]; then
     dpkg-deb --root-owner-group --build "$base" "$out/$name"
