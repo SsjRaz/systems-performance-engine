@@ -48,6 +48,10 @@ cat study-results/report.txt
 
 `init` writes the reviewed application's configuration. Check the build and start commands, endpoint and expected response before running them. `doctor` checks local requirements. `study` creates isolated checkouts and serves the same verified GET from each revision. Read the paired estimate and interval in `report.txt`. An inconclusive interval is a valid outcome. To replay the primary finding, run `spe analyze study-results/manifest.json`. Diagnosis status and evidence are in `study-results/diagnosis.json`.
 
+### Independent application trial
+
+A locally packaged Release CLI ran the commands above on a Debian 13 x86-64 VM with JDK 21. Both upstream working trees kept their tracked source intact. Across eight pairs, all **800 timed GETs and 16 verification requests** passed. Median paired latency changed by **−3.3%**, with an exact interval of **−30.6% to +140.1%**. SPE reported an inconclusive comparison and skipped diagnosis. The native analyzer reproduced the saved report. The archive includes both commit IDs, the generated configuration, the native observations and checksums. [Download the trial evidence](../benchmarks/evidence/developer-preview-actuator.tar.gz)
+
 ## Supported workflows
 
 | Workflow | Requirements and limits |
