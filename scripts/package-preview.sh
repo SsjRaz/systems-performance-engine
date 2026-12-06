@@ -30,7 +30,7 @@ Section: devel
 Priority: optional
 Architecture: amd64
 Maintainer: Systems Performance Engine contributors <noreply@github.com>
-Depends: libc6 (>= 2.39), libstdc++6 (>= 13.1), libgcc-s1, libcurl4t64, libssl3t64, git, python3 (>= 3.10), python3-yaml
+Depends: libc6 (>= 2.39), libstdc++6 (>= 13.1), libgcc-s1, libcurl4t64, libssl3t64, ca-certificates, git, python3 (>= 3.10), python3-yaml
 Description: Compare trusted application revisions with paired performance studies
 CONTROL
         ;;
@@ -50,6 +50,7 @@ mkdir -p "$bindir" "$docs" "$licenses"
 install -m 0755 "$binary" "$bindir/spe"
 cat "$root/LICENSE" "$root/third_party/nlohmann/LICENSE.MIT" > "$licenses/copyright"
 install -m 0644 "$root/docs/reports/postgresql-order-lookup.md" "$docs/example-report.md"
+install -m 0644 "$root/benchmarks/evidence/automated-diagnosis-linux.tar.gz" "$docs/"
 mkdir -p "$docs/git-study"
 git -C "$root" archive --format=tar HEAD:examples/git-study | tar -xf - -C "$docs/git-study"
 printf 'version=%s\nsource_commit=%s\nsource_tree=%s\n' "$version" "$commit" "$tree" > "$docs/BUILD-INFO"

@@ -29,6 +29,17 @@ spe --version
 
 Add the PATH line to your shell profile for future terminals. Git and Python 3.10+ on PATH are required for studies. Install PyYAML into that Python environment for YAML project discovery (a virtual environment is supported). The binary uses Apple's system libraries and an ad-hoc signature. Developer ID signing and notarization are pending. The report is in `spe-macos-arm64/docs/example-report.md`. For uninstall, remove `"$HOME/.local/bin/spe"`. Both platforms keep study results in the output directory you selected.
 
+## Replay the measured example
+
+Both packages include the evidence for the order lookup report. Use an empty directory and the example archive from the installed Ubuntu data directory or from `spe-macos-arm64/docs` in the extracted macOS package.
+
+```sh
+tar -xf /path/to/automated-diagnosis-linux.tar.gz
+spe analyze automated-diagnosis/postgres/regression/manifest.json
+```
+
+The analyzer can reproduce the recorded regression without Java, Docker or an application checkout.
+
 ## Run your first study
 
 Install JDK 17 or 21 with both `java` and `javac` on PATH. This example uses two real revisions of Spring’s Actuator guide. The first build downloads the guide’s Maven distribution and dependencies. Use an available loopback port 9001 for the guide’s separate management service.
@@ -62,3 +73,8 @@ A locally packaged Release CLI ran the commands above on a Debian 13 x86-64 VM w
 | Command study | A foreground batch command, frozen input and verified output. Reports elapsed time, CPU time or work-unit throughput. Function-level diagnosis is unavailable for this workload. |
 
 The tested packages target Ubuntu 24.04 x86-64 and macOS 15 arm64. Workloads, source builds and containers run with your local permissions. Use a repository, data and commands you trust. Review retained logs before sharing an application's results. [Study configurations and limits](STUDY.md)
+
+
+## Promoting a reviewed build
+
+After integration, use the successful package workflow run for the approved `main` commit. Download both platform artifacts, check their SHA-256 files and confirm the packaged `BUILD-INFO` identifies that source tree. Attach both native packages and their checksum files to a draft GitHub prerelease. Publishing that prerelease gives unauthenticated users stable downloads. This workflow only builds and tests artifacts.
