@@ -3,7 +3,8 @@
 # shared BuildKit cache without discarding successful dependency downloads.
 set -u
 log=$(mktemp)
-trap 'rm -f "$log"' EXIT
+mirror="$log.settings"
+trap 'rm -f "$log" "$mirror"' EXIT
 
 build() {
     mvn -U -B -ntp -DskipTests package
@@ -25,7 +26,18 @@ dependency_error="Could not transfer artifact .* from/to central \($central\): s
 if grep '^\[ERROR\]' "$log" | grep -Eq "$dependency_error"; then
     echo 'Retrying Maven Central once after a dependency resolution failure.' >&2
     sleep 5
-    build
+    if [ "${SPE_CI_CENTRAL_MIRROR:-0}" = 1 ]; then
+        # Google's read-only Maven Central mirror is used only by cold CI preparation.
+        # Only the confirmed resolution failures above enter this second attempt.
+        cat >"$mirror" <<'SETTINGS'
+<settings><mirrors><mirror><id>central-google</id><mirrorOf>central</mirrorOf>
+<url>https://maven-central.storage-download.googleapis.com/maven2/</url></mirror></mirrors></settings>
+SETTINGS
+        echo 'Using the Google-hosted Maven Central mirror for the final attempt.' >&2
+        mvn --settings "$mirror" --strict-checksums -U -B -ntp -DskipTests package
+    else
+        build
+    fi
     exit $?
 fi
 exit "$status"

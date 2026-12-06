@@ -3,7 +3,7 @@ WORKDIR /src
 COPY pom.xml .
 COPY build-jar.sh .
 COPY src src
-RUN --mount=type=cache,target=/root/.m2 sh build-jar.sh
+RUN --mount=type=cache,id=spe-orders-maven-v1,target=/root/.m2,sharing=locked sh build-jar.sh
 
 FROM eclipse-temurin:21-jre@sha256:6685f53f44eb3e4878625c6995e05384066e9d400df2eb18fcc7888740492ec7
 WORKDIR /app

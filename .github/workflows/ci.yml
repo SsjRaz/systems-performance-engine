@@ -2,6 +2,7 @@ name: Native tests
 
 on:
   push:
+    branches: [main]
   pull_request:
   workflow_dispatch:
 
@@ -13,7 +14,36 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  compose-dependencies:
+    name: Prepare offline Compose dependencies
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
+        id: maven
+        with:
+          path: build/compose-deps/repository.tar.gz
+          key: compose-maven-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('examples/compose-study/pom.xml', 'examples/compose-study/Dockerfile', 'examples/compose-study/build-jar.sh', '.github/ci/compose-maven.*') }}
+      - name: Resolve and prove the fixture builds offline on a cache miss
+        if: steps.maven.outputs.cache-hit != 'true'
+        run: .github/ci/compose-maven.sh prepare build/compose-deps
+      - name: Verify the locked dependency snapshot
+        working-directory: build/compose-deps
+        run: sha256sum --check --strict "$GITHUB_WORKSPACE/.github/ci/compose-maven.sha256"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: compose-maven-repository
+          path: build/compose-deps/repository.tar.gz
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 1
+
   linux:
+    needs: compose-dependencies
+    if: ${{ !cancelled() }}
     name: Linux / ${{ matrix.name }}
     runs-on: ubuntu-24.04
     timeout-minutes: 35
@@ -64,9 +94,32 @@ jobs:
             -DSPE_ENABLE_SANITIZERS=${{ matrix.sanitizers }} \
             2>&1 | tee "$BUILD_DIR/configure.log"
       - name: Build
+        id: build
         run: /usr/bin/cmake --build "$BUILD_DIR" --parallel 2 2>&1 | tee "$BUILD_DIR/build.log"
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        if: needs.compose-dependencies.result == 'success'
+        with:
+          name: compose-maven-repository
+          path: build/compose-deps
+      - name: Prepare the disposable runner for offline fixture builds
+        id: seed
+        if: needs.compose-dependencies.result == 'success'
+        run: |
+          (cd build/compose-deps && sha256sum --check --strict "$GITHUB_WORKSPACE/.github/ci/compose-maven.sha256")
+          .github/ci/compose-maven.sh seed build/compose-deps
       - name: Run unit and real HTTP integration tests
-        run: PATH="/usr/bin:$PATH" /usr/bin/ctest --test-dir "$BUILD_DIR" --output-on-failure --output-junit "$PWD/$BUILD_DIR/ctest.xml" 2>&1 | tee "$BUILD_DIR/ctest.log"
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        env:
+          SEED_STATUS: ${{ steps.seed.outcome }}
+        run: |
+          selector=()
+          if [[ "$SEED_STATUS" != success ]]; then
+            echo "::error::Compose tests require the verified Maven snapshot. Running the other suites."
+            selector=(-E '^compose_postgres_study$')
+          fi
+          PATH="/usr/bin:$PATH" /usr/bin/ctest --test-dir "$BUILD_DIR" "${selector[@]}" --output-on-failure \
+            --output-junit "$PWD/$BUILD_DIR/ctest.xml" 2>&1 | tee "$BUILD_DIR/ctest.log"
+          test "$SEED_STATUS" = success
       - name: Identify failing CTest suites in GitHub Checks
         if: failure()
         run: |
