@@ -14,7 +14,7 @@ sudo apt install ./spe-linux-x86_64.deb
 spe --version
 ```
 
-APT installs the Git, Python, YAML and native library dependencies. For uninstall, run `sudo apt remove systems-performance-engine`. The example report is installed at `/usr/share/doc/systems-performance-engine/example-report.md`.
+APT installs the Git, Python, YAML and native library dependencies. For uninstall, run `sudo apt remove systems-performance-engine`. The example report is installed at `/usr/share/systems-performance-engine/example-report.md`.
 
 **macOS 15 on Apple Silicon**
 

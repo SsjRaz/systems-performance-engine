@@ -20,7 +20,8 @@ case "$(uname -s)-$(uname -m)" in
         name=spe-linux-x86_64.deb
         base="$stage/linux"
         bindir="$base/usr/bin"
-        docs="$base/usr/share/doc/systems-performance-engine"
+        docs="$base/usr/share/systems-performance-engine"
+        licenses="$base/usr/share/doc/systems-performance-engine"
         mkdir -p "$base/DEBIAN"
         cat > "$base/DEBIAN/control" <<CONTROL
 Package: systems-performance-engine
@@ -38,16 +39,16 @@ CONTROL
         base="$stage/spe-macos-arm64"
         bindir="$base"
         docs="$base/docs"
+        licenses="$docs"
         # Reject dependencies on the hosted runner's Homebrew or build directories.
         otool -L "$binary" | awk 'NR > 1 && $1 !~ /^\/(usr\/lib|System\/Library)\// {print; bad=1} END {exit bad}'
         codesign --verify --strict "$binary"
         ;;
     *) echo "Preview packages target Linux x86-64 and macOS arm64." >&2; exit 2 ;;
 esac
-mkdir -p "$bindir" "$docs"
+mkdir -p "$bindir" "$docs" "$licenses"
 install -m 0755 "$binary" "$bindir/spe"
-install -m 0644 "$root/LICENSE" "$docs/copyright"
-install -m 0644 "$root/third_party/nlohmann/LICENSE.MIT" "$docs/nlohmann-json.LICENSE"
+cat "$root/LICENSE" "$root/third_party/nlohmann/LICENSE.MIT" > "$licenses/copyright"
 install -m 0644 "$root/docs/reports/postgresql-order-lookup.md" "$docs/example-report.md"
 mkdir -p "$docs/git-study"
 git -C "$root" archive --format=tar HEAD:examples/git-study | tar -xf - -C "$docs/git-study"

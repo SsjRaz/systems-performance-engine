@@ -92,9 +92,9 @@ jobs:
           apt-get update
           DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends ./spe-linux-x86_64.deb
           test "$(command -v spe)" = /usr/bin/spe
-          runuser -u nobody -- python3 preview_install.py /usr/share/doc/systems-performance-engine
+          runuser -u nobody -- python3 preview_install.py /usr/share/systems-performance-engine
           apt-get purge -y systems-performance-engine
-          test ! -e /usr/bin/spe && test ! -e /usr/share/doc/systems-performance-engine
+          test ! -e /usr/bin/spe && test ! -e /usr/share/systems-performance-engine
 
   macos-install:
     name: Clean install / macOS 15 arm64
