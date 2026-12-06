@@ -92,12 +92,29 @@ class ComposeModel(unittest.TestCase):
                 PATH=str(self.root) + os.pathsep + os.environ["PATH"],
                 FIRST=message,
                 SECOND=str(second),
+                SPE_CI_CENTRAL_MIRROR="0",
             )
             result = subprocess.run(["sh", helper], cwd=work, env=env, capture_output=True)
             self.assertEqual(result.returncode, expected, result.stderr)
             self.assertEqual(
                 (work / "calls").read_text().splitlines(), ["-U -B -ntp -DskipTests package"] * calls
             )
+
+        # The CI mirror is allowed exactly once, only for a recognized transfer error.
+        for status, download_attempts in (("503", 2), ("401", 1)):
+            work = self.root / ("mirror-" + status)
+            work.mkdir()
+            env.update(
+                SPE_CI_CENTRAL_MIRROR="1", SECOND="13",
+                FIRST=f"[ERROR] Could not transfer artifact test from/to {central}: status code: {status}, failed",
+            )
+            result = subprocess.run(["sh", helper], cwd=work, env=env, capture_output=True)
+            commands = (work / "calls").read_text().splitlines()
+            self.assertEqual(len(commands), download_attempts)
+            self.assertEqual(result.returncode, 13 if download_attempts == 2 else 11)
+            if download_attempts == 2:
+                self.assertIn("--settings ", commands[1])
+                self.assertIn("--strict-checksums", commands[1])
 
     def test_identical_revision_with_directional_timing_skips_collection(self):
         primary = {"verdict": "regression", "manifest_sha256": "a" * 64}
