@@ -1,17 +1,19 @@
 # Both stages use the fixture's digest-pinned Maven distribution.
-ARG MAVEN_IMAGE
+ARG MAVEN_IMAGE=scratch
 FROM ${MAVEN_IMAGE} AS resolve
 WORKDIR /src
 COPY pom.xml build-jar.sh ./
 COPY src src
-# Export only the public dependency repository. Maven's origin markers tie files
-# to a remote ID. The verified snapshot becomes an ordinary local repository.
+# The fixture uses released JARs and POMs. Normalize their names and metadata
+# so identical bytes from Central and its mirror have one reviewable digest.
 RUN --mount=type=secret,id=maven_settings,target=/root/.m2/settings.xml \
     --mount=type=secret,id=java_trust,target=/run/secrets/java-trust \
     if [ -f /run/secrets/java-trust ]; then export MAVEN_OPTS=-Djavax.net.ssl.trustStore=/run/secrets/java-trust; fi && \
     MAVEN_ARGS=--strict-checksums SPE_CI_CENTRAL_MIRROR=1 sh build-jar.sh && \
-    find /root/.m2/repository -type f \( -name '_remote.repositories' -o -name '*.lastUpdated' \) -delete && \
-    tar -C /root/.m2 -czf /repository.tar.gz repository
+    cd /root/.m2 && find repository -type f \( -name '*.jar' -o -name '*.pom' \) -print0 > /tmp/files && \
+    LC_ALL=C sort -z /tmp/files -o /tmp/files && \
+    tar --format=gnu --mtime=@0 --numeric-owner --owner=0 --group=0 --mode=0644 \
+        --use-compress-program='gzip -n' -cf /repository.tar.gz --null -T /tmp/files
 # Recompile from source with an empty target and networking disabled. An
 # incomplete snapshot fails here, before it can be saved or distributed.
 FROM ${MAVEN_IMAGE} AS verify
