@@ -66,6 +66,8 @@ def main():
     vtool = subprocess.check_output(["xcrun", "--find", "vtool"], text=True).strip()
     seen = set()
     inspected = set()
+    python = (keg / "libexec/cpython/bin/python3.13").resolve()
+    checked_python = False
     print("path\tminimum_macos\ttested_limit\tcodesign_strict")
     for root in kegs:
         if not root.is_dir():
@@ -89,7 +91,11 @@ def main():
                 if version(target) > version(limit):
                     raise ValueError(f"{path} requires macOS {target}, above {limit}")
                 inspected.add(root.parent.name)
-    missing = {"spe", "python@3.13", "git"} - inspected
+                if path == python:
+                    checked_python = True
+    if not checked_python:
+        raise ValueError(f"private Python was absent from the Mach-O audit: {python}")
+    missing = {"spe", "git"} - inspected
     if missing:
         raise ValueError(f"no arm64 runtime code found for {sorted(missing)}")
 
