@@ -38,12 +38,8 @@ file -Lb "$keg/bin/spe" | grep -Fx 'Mach-O 64-bit executable arm64'
 xcrun vtool -show-build "$keg/bin/spe" | awk -v major="$major" '$1 == "minos" && ($2 == major || $2 == major ".0" || $2 == major ".0.0") {found=1} END {exit !found}'
 otool -L "$keg/bin/spe" | awk 'NR > 1 && $1 !~ /^\/(usr\/lib|System\/Library)\// {print; bad=1} END {exit bad}'
 codesign --verify --strict "$keg/bin/spe"
-# Preserve the observed native Python dependencies as review material, including extensions.
-{
-    otool -L "$keg/libexec/cpython/bin/python3.13"
-    find "$keg/libexec/cpython/lib/python3.13/lib-dynload" -type f -name '*.so' -exec otool -L {} +
-} > "$out/private-python-linkage.txt"
-awk '/^[[:space:]]/ { print $1 }' "$out/private-python-linkage.txt" | sort -u
+# Inventory every native object before and after packaging; fail here on ambient build paths.
+"$keg/libexec/venv/bin/python3.13" -I "$here/check-runtime-targets.py" --staged-linkage > "$out/private-python-linkage.txt"
 cd "$out"
 root_url=https://github.com/SsjRaz/homebrew-spe/releases/download/v0.6.0-preview.1
 brew bottle --json --root-url="$root_url" "$formula"

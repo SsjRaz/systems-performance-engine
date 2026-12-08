@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
 """Inspect the arm64 deployment target of installed SPE and Homebrew runtime code."""
+import argparse
 import json
 import os
 import plistlib
 from pathlib import Path
 import re
 import subprocess
+import sys
 from runpy import run_path
 
 
@@ -103,8 +105,50 @@ def check_managed_links(path, roots, system_library):
             raise ValueError(f"{path} loads {library} outside its installed receipt dependencies")
 
 
+def native_files(root, seen):
+    if not root.is_dir():
+        raise ValueError(f"missing runtime directory: {root}")
+    for directory, directories, files in os.walk(root):
+        directories.sort()
+        for filename in sorted(files):
+            path = Path(directory, filename)
+            if path.is_symlink() or not path.is_file():
+                continue
+            info = path.stat()
+            identity = (info.st_dev, info.st_ino)
+            if identity not in seen and macho_runtime(path):
+                seen.add(identity)
+                yield path
+
+
+def staged_linkage(keg, mac_checks):
+    # Report every accidental build-machine link in one pass, before bottling.
+    errors = []
+    libraries = set()
+    for path in native_files(keg, set()):
+        linkage = subprocess.check_output(["otool", "-arch", "arm64", "-L", path], text=True)
+        print(linkage, end="")
+        libraries.update(line.strip().split(" (compatibility version", 1)[0]
+                         for line in linkage.splitlines()[1:])
+        try:
+            mac_checks["inspect_system_linkage"](path)
+        except ValueError as error:
+            errors.append(str(error))
+    print("Native libraries in the staged SPE keg:", *sorted(libraries), sep="\n", file=sys.stderr)
+    if errors:
+        raise ValueError("Unsafe build-machine linkage:\n" + "\n".join(errors))
+
+
 def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--staged-linkage", action="store_true",
+                        help="report linkage across the source-built keg before bottling")
+    args = parser.parse_args()
     keg = Path(subprocess.check_output(["brew", "--prefix", "spe"], text=True).strip()).resolve()
+    mac_audit = Path(__file__).resolve().parents[1] / "macos/audit.py"
+    mac_checks = run_path(str(mac_audit))
+    if args.staged_linkage:
+        return staged_linkage(keg, mac_checks)
     cellar = keg.parent.parent
     dependencies = json.loads((keg / "INSTALL_RECEIPT.json").read_bytes())["runtime_dependencies"]
     kegs = [keg] + [cellar / dep["full_name"].split("/")[-1] / dep["pkg_version"] for dep in dependencies]
@@ -115,38 +159,22 @@ def main():
     inspected = set()
     python = (keg / "libexec/cpython/bin/python3.13").resolve()
     checked_python = False
-    # Apply the same Mach-O load-command checks used by the standalone source build.
-    mac_audit = Path(__file__).resolve().parents[1] / "macos/audit.py"
-    mac_checks = run_path(str(mac_audit))
     print("path\tminimum_macos\ttested_limit\tcodesign_strict")
     for root in kegs:
-        if not root.is_dir():
-            raise ValueError(f"missing dependency: {root}")
-        for directory, directories, files in os.walk(root):
-            directories.sort()
-            for filename in sorted(files):
-                path = Path(directory, filename)
-                if path.is_symlink() or not path.is_file():
-                    continue
-                identity = (path.stat().st_dev, path.stat().st_ino)
-                if identity in seen:
-                    continue
-                seen.add(identity)
-                if not macho_runtime(path):
-                    continue
-                if root == keg:
-                    mac_checks["inspect_system_linkage"](path)
-                else:
-                    check_managed_links(path, kegs, mac_checks["system_library"])
-                result = subprocess.check_output([vtool, "-arch", "arm64", "-show-build", path], text=True)
-                target = minimum(result)
-                subprocess.run(["/usr/bin/codesign", "--verify", "--strict", *signature_target(path)], check=True)
-                print(f"{path.relative_to(cellar)}\t{target}\t{limit}\tverified")
-                if version(target) > version(limit):
-                    raise ValueError(f"{path} requires macOS {target}, above {limit}")
-                inspected.add(root.parent.name)
-                if path == python:
-                    checked_python = True
+        for path in native_files(root, seen):
+            if root == keg:
+                mac_checks["inspect_system_linkage"](path)
+            else:
+                check_managed_links(path, kegs, mac_checks["system_library"])
+            result = subprocess.check_output([vtool, "-arch", "arm64", "-show-build", path], text=True)
+            target = minimum(result)
+            subprocess.run(["/usr/bin/codesign", "--verify", "--strict", *signature_target(path)], check=True)
+            print(f"{path.relative_to(cellar)}\t{target}\t{limit}\tverified")
+            if version(target) > version(limit):
+                raise ValueError(f"{path} requires macOS {target}, above {limit}")
+            inspected.add(root.parent.name)
+            if path == python:
+                checked_python = True
     if not checked_python:
         raise ValueError(f"private Python was absent from the Mach-O audit: {python}")
     missing = {"spe", "git"} - inspected
