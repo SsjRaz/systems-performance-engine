@@ -5,7 +5,6 @@ import os
 from pathlib import Path
 import re
 import subprocess
-import sys
 
 
 def version(value):
@@ -49,7 +48,7 @@ def main():
     vtool = subprocess.check_output(["xcrun", "--find", "vtool"], text=True).strip()
     seen = set()
     inspected = set()
-    print("path\tminimum_macos\ttested_limit")
+    print("path\tminimum_macos\ttested_limit\tcodesign_strict")
     for root in kegs:
         if not root.is_dir():
             raise ValueError(f"missing dependency: {root}")
@@ -66,7 +65,8 @@ def main():
                     continue
                 result = subprocess.check_output([vtool, "-arch", "arm64", "-show-build", path], text=True)
                 target = minimum(result)
-                print(f"{path.relative_to(cellar)}\t{target}\t{limit}")
+                subprocess.run(["/usr/bin/codesign", "--verify", "--strict", path], check=True)
+                print(f"{path.relative_to(cellar)}\t{target}\t{limit}\tverified")
                 if version(target) > version(limit):
                     raise ValueError(f"{path} requires macOS {target}, above {limit}")
                 inspected.add(root.parent.name)
