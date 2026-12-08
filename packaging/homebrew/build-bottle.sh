@@ -67,9 +67,6 @@ cp "$tap/Formula/spe.rb" spe.rb
 } > builder.txt
 shasum -a 256 "${archives[0]}" "${jsons[0]}" spe.rb > bottle.sha256
 
-# Remove the source build and local formula before exercising normal bottle selection.
+# Leave a clean SPE starting point for the separate post-scan pour.
 brew uninstall "$formula"
 brew untap SsjRaz/spe
-"$here/pour-bottle.sh" "$out"
-brew linkage --test "$formula"
-brew test "$formula"
