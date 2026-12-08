@@ -52,4 +52,4 @@ do
 done
 ```
 
-Use the publisher verification above to check the detached human review signature and every entry in that authenticated manifest. An attestation identifies the workflow that produced the candidate. Publication still requires a decision on the exact reviewed bytes.
+Use the publisher verification above to check the detached human review signature and every entry in that authenticated manifest. An attestation identifies the workflow that produced the candidate. Publication still requires a decision on the exact reviewed bytes. Signing and stapling produce a new installer digest. On a separately authorized, protected signing workflow, attest that final digest and its new manifest after the final scan and install checks. The earlier unsigned candidate has its own attestation.
