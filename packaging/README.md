@@ -14,7 +14,7 @@ The installed CLI needs its study interpreter and Git even for a local compariso
 
 ## Build and evidence
 
-Run **Developer preview installation** on the exact source branch with **Build and review local distribution candidates** selected. The workflow checks out the requested commit with read-only permissions. Build products stay on the runners. Each package has its own source identity. The candidate bottle recipe starts from the reviewed public tap and its commit-pinned SPE archive. The standalone and Linux builds use the candidate source revision that configures their private or distro-managed interpreter.
+Run **Developer preview installation** on the exact source branch with **all-candidates** selected, or select one package family. The workflow checks out the requested commit with read-only permissions. Build products stay on the runners. Each package has its own source identity. The candidate bottle recipe starts from the reviewed public tap and its commit-pinned SPE archive. The standalone and Linux builds use the candidate source revision that configures their private or distro-managed interpreter.
 
 Keep the run URL, source and recipe commits, dependency records, build environment, package hashes and scan results together. For a release, use a reviewed, protected ref and rebuild in an independent clean environment using the recorded toolchain and inputs. Compare the unsigned native payloads before applying timestamped signatures. Compare the Debian package bytes for the same distro and inputs. Investigate any difference before authorizing a hash. A recorded Git revision and a checksum alone cannot authenticate the publisher. [Candidate review tools](security/)
 

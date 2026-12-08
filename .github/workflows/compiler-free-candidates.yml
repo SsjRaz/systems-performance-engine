@@ -2,7 +2,10 @@ name: Compiler-free package candidates
 
 on:
   workflow_call:
-  workflow_dispatch:
+    inputs:
+      packages:
+        required: true
+        type: string
 
 permissions:
   contents: read
@@ -13,6 +16,7 @@ defaults:
 
 jobs:
   linux:
+    if: inputs.packages == 'all-candidates' || inputs.packages == 'linux'
     name: Debian package / ${{ matrix.distribution }}
     strategy:
       fail-fast: false
@@ -47,6 +51,7 @@ jobs:
             ${{ runner.temp }}/security-review/material-*
 
   bottle:
+    if: inputs.packages == 'all-candidates' || inputs.packages == 'bottles'
     name: Build and pour / ${{ matrix.runner }}
     strategy:
       fail-fast: false
@@ -78,6 +83,7 @@ jobs:
             ${{ runner.temp }}/security-review/material-*
 
   installer:
+    if: inputs.packages == 'all-candidates' || inputs.packages == 'installer'
     name: Standalone installer / ${{ matrix.runner }}
     strategy:
       fail-fast: false

@@ -6,27 +6,30 @@ on:
     branches: [main]
   workflow_dispatch:
     inputs:
-      compiler_free_candidates:
-        description: Build and review local distribution candidates
-        type: boolean
-        default: false
+      packages:
+        description: Installation checks to run
+        type: choice
+        options: [preview, all-candidates, bottles, installer, linux]
+        default: preview
 
 permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: ${{ github.workflow }}-${{ github.ref }}-${{ inputs.packages }}
   cancel-in-progress: true
 
 jobs:
   compiler-free-candidates:
-    if: github.event_name == 'workflow_dispatch' && inputs.compiler_free_candidates
+    if: github.event_name == 'workflow_dispatch' && inputs.packages != 'preview'
     uses: ./.github/workflows/compiler-free-candidates.yml
+    with:
+      packages: ${{ inputs.packages }}
     permissions:
       contents: read
 
   build:
-    if: github.event_name != 'workflow_dispatch' || !inputs.compiler_free_candidates
+    if: github.event_name != 'workflow_dispatch' || inputs.packages == 'preview'
     name: Build and test installation / ${{ matrix.target }}
     strategy:
       fail-fast: false
