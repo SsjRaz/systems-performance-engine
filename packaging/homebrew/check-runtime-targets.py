@@ -2,6 +2,7 @@
 """Inspect the arm64 deployment target of installed SPE and Homebrew runtime code."""
 import json
 import os
+import plistlib
 from pathlib import Path
 import re
 import subprocess
@@ -34,8 +35,25 @@ def macho_runtime(path):
         return int.from_bytes(header[12:16], "little") in (2, 6, 8)  # executable, dylib, bundle
     # Universal Mach-O: skip static inputs; vtool will select the arm64 slice.
     if header[:4] in (bytes.fromhex("cafebabe"), bytes.fromhex("cafebabf")):
-        return path.suffix != ".o" and 0 < int.from_bytes(header[4:8], "big") <= 32
+        return path.suffix not in (".o", ".a") and 0 < int.from_bytes(header[4:8], "big") <= 32
     return False
+
+
+def signature_target(path):
+    # A framework/app main can seal resources relative to its bundle directory.
+    # Verify the exact framework version, or the app identified by its Info.plist.
+    version_dir = path.parent
+    framework = version_dir.parent.parent
+    if (version_dir.parent.name == "Versions" and framework.suffix == ".framework"
+            and path.name == framework.stem):
+        return ["--bundle-version", version_dir.name, framework]
+    contents = path.parent.parent
+    app = contents.parent
+    if path.parent.name == "MacOS" and contents.name == "Contents" and app.suffix == ".app":
+        with (contents / "Info.plist").open("rb") as info:
+            if plistlib.load(info).get("CFBundleExecutable") == path.name:
+                return [app]
+    return [path]
 
 
 def main():
@@ -52,7 +70,8 @@ def main():
     for root in kegs:
         if not root.is_dir():
             raise ValueError(f"missing dependency: {root}")
-        for directory, _, files in os.walk(root):
+        for directory, directories, files in os.walk(root):
+            directories.sort()
             for filename in sorted(files):
                 path = Path(directory, filename)
                 if path.is_symlink() or not path.is_file():
@@ -65,7 +84,7 @@ def main():
                     continue
                 result = subprocess.check_output([vtool, "-arch", "arm64", "-show-build", path], text=True)
                 target = minimum(result)
-                subprocess.run(["/usr/bin/codesign", "--verify", "--strict", path], check=True)
+                subprocess.run(["/usr/bin/codesign", "--verify", "--strict", *signature_target(path)], check=True)
                 print(f"{path.relative_to(cellar)}\t{target}\t{limit}\tverified")
                 if version(target) > version(limit):
                     raise ValueError(f"{path} requires macOS {target}, above {limit}")
