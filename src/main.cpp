@@ -12,6 +12,7 @@
 #include <iostream>
 #include <sstream>
 #include <stdexcept>
+#include <string>
 #include <string_view>
 #include <system_error>
 #ifdef __linux__
@@ -33,12 +34,15 @@ extern "C" void on_signal(int signal) { received_signal = signal; }
 #endif
     std::vector<const char*> command{"python3", "-I", "-c", spe::study_script, spe::study_compose,
         spe::command_study, spe::onboarding, spe::study_diagnosis, spe::study_samples, spe::study_cpu,
-        argv[0], argv[1]};
+        spe::study_git, argv[0], argv[1]};
+    if constexpr (spe::study_python[0] != '\0') command.front() = spe::study_python;
     command.insert(command.end(), argv + 2, argv + argc);
     command.push_back(nullptr);
     // POSIX exec leaves the argument strings untouched.
     ::execvp(command.front(), const_cast<char* const*>(command.data()));
-    throw std::system_error(errno, std::generic_category(), "spe study requires python3 on PATH");
+    const int error = errno;
+    throw std::system_error(error, std::generic_category(),
+        std::string("cannot start study interpreter ") + command.front());
 }
 
 class ResultFile {
