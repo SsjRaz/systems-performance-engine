@@ -74,7 +74,7 @@ def main():
             requirement = ('anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] exists '
                            'and certificate leaf[field.1.2.840.113635.100.6.1.13] exists '
                            f'and certificate leaf[subject.OU] = "{team}"')
-            verify.extend(["-R", requirement])
+            verify.append("-R=" + requirement)
             metadata = read("codesign", "--display", "--verbose=4", path).splitlines()
             if ("Authority=" + identity not in metadata or "TeamIdentifier=" + team not in metadata
                     or not any("(runtime)" in line for line in metadata)
