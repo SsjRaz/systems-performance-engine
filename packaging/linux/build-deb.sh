@@ -2,8 +2,8 @@
 # Build two independent candidates from a committed tree and the same builder.
 set -euo pipefail
 umask 022
-if [[ $# != 3 || ! $2 =~ ^[0-9a-f]{40}$ ]]; then
-    echo "usage: $0 {ubuntu-24.04|debian-13} FULL_COMMIT NEW_OUTPUT_DIR" >&2
+if [[ $# -lt 3 || $# -gt 4 || ! $2 =~ ^[0-9a-f]{40}$ ]]; then
+    echo "usage: $0 {ubuntu-24.04|debian-13} FULL_COMMIT NEW_OUTPUT_DIR [LOCAL_BUILDER_IMAGE_ID]" >&2
     exit 2
 fi
 target=$1
@@ -22,8 +22,20 @@ git -C "$root" archive --format=tar "$commit" > "$work/source.tar"
 tar -xf "$work/source.tar" -C "$work" packaging/linux/Dockerfile packaging/linux/images.sh
 source "$work/packaging/linux/images.sh"
 base=$(base_image "$target")
-docker build --platform linux/amd64 --iidfile "$work/iid" --build-arg "BASE_IMAGE=$base" - < "$work/packaging/linux/Dockerfile"
-builder=$(cat "$work/iid")
+recipe=$(sha256sum "$work/packaging/linux/Dockerfile" | cut -d ' ' -f 1)
+if [[ $# == 4 ]]; then
+    builder=$4
+    [[ $builder =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "Expected an immutable image ID from build-inputs.txt" >&2; exit 2; }
+else
+    docker build --platform linux/amd64 --iidfile "$work/iid" --build-arg "BASE_IMAGE=$base" \
+        --label "org.opencontainers.image.base.name=$base" --label "spe.builder.recipe=$recipe" \
+        - < "$work/packaging/linux/Dockerfile"
+    builder=$(cat "$work/iid")
+fi
+# An independent rebuild can use a retained builder even after apt mirrors change.
+test "$(docker image inspect --format '{{.Id}} {{.Os}}/{{.Architecture}}' "$builder")" = "$builder linux/amd64"
+test "$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.base.name"}}' "$builder")" = "$base"
+test "$(docker image inspect --format '{{index .Config.Labels "spe.builder.recipe"}}' "$builder")" = "$recipe"
 for pass in 1 2; do
     mkdir "$result/$pass"
     # Host file ownership must work on both rootful and rootless Docker.
