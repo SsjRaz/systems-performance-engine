@@ -32,10 +32,10 @@ jobs:
           persist-credentials: false
       - name: Build twice in fresh containers and compare packages
         run: packaging/linux/build-deb.sh "$DISTRO" "$GITHUB_SHA" "$RUNNER_TEMP/candidate"
-      - name: Install on a clean distribution image and exercise the study workflow
-        run: packaging/linux/test-deb.sh "$DISTRO" "$RUNNER_TEMP/candidate"
       - name: Review package and payload
         run: packaging/review-on-runner.sh "$GITHUB_SHA" "$RUNNER_TEMP"/candidate/*.deb
+      - name: Install on a clean distribution image and exercise the study workflow
+        run: packaging/linux/test-deb.sh "$DISTRO" "$RUNNER_TEMP/candidate"
       - name: Retain text review evidence
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -64,10 +64,15 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 0
-      - name: Build the candidate bottle and install it by formula name
-        run: packaging/homebrew/test-bottle.sh "$RUNNER_TEMP/candidate"
+      - name: Build the bottle and remove the source-built keg
+        run: packaging/homebrew/build-bottle.sh "$RUNNER_TEMP/candidate"
       - name: Review bottle and payload
         run: packaging/review-on-runner.sh f49cda0f75f326469a940d29dc647fcbfb8533d8 "$RUNNER_TEMP"/candidate/*.bottle.tar.gz
+      - name: Pour the reviewed bottle by formula name and run the installed study
+        run: |
+          packaging/homebrew/pour-bottle.sh "$RUNNER_TEMP/candidate"
+          brew linkage --test SsjRaz/spe/spe
+          brew test SsjRaz/spe/spe
       - name: Retain text review evidence
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -97,13 +102,13 @@ jobs:
           persist-credentials: false
       - name: Build the unsigned review installer
         run: packaging/macos/build.sh "$RUNNER_TEMP/candidate"
+      - name: Review installer and expanded payload
+        run: packaging/review-on-runner.sh "$GITHUB_SHA" "$RUNNER_TEMP/candidate/spe-arm64.pkg"
       - name: Exercise the installed CLI on the disposable builder
         run: |
           test ! -e /usr/local/bin/spe
           sudo /usr/sbin/installer -pkg "$RUNNER_TEMP/candidate/spe-arm64.pkg" -target /
           SPE_TEST_SHIMS=1 PATH=/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin sh packaging/tests/installed-study.sh /usr/local/bin/spe
-      - name: Review installer and expanded payload
-        run: packaging/review-on-runner.sh "$GITHUB_SHA" "$RUNNER_TEMP/candidate/spe-arm64.pkg"
       - name: Retain text review evidence
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
