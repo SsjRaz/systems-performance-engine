@@ -61,7 +61,7 @@ cp cpython-3.13.18/LICENSE "$licenses/CPython"
 cp pyyaml-6.0.3/LICENSE "$licenses/PyYAML"
 
 # SPE uses local clones/worktrees. Keep Git private; application commands keep their original PATH.
-make -C git-2.56.1 -j"$jobs" prefix="$prefix" CC=clang USE_HOMEBREW_LIBICONV= \
+make -C git-2.56.1 -j"$jobs" prefix="$prefix" CC=clang NO_RUST=1 NO_HOMEBREW=1 NO_FINK=1 NO_DARWIN_PORTS=1 \
     NO_GETTEXT=1 NO_TCLTK=1 NO_PERL=1 NO_CURL=1 NO_EXPAT=1 NO_OPENSSL=1 git
 install -m 0755 git-2.56.1/git "$runtime/bin/"
 mkdir -p "$runtime/share/git-core/templates" "$runtime/libexec/git-core"
