@@ -479,28 +479,26 @@ def available_port(port):
 
 def wait_ready(engine, server, origin, ready, work):
     deadline = time.monotonic() + ready["timeout_ms"] / 1000
+    last = "no completed probe"
     while True:
         checkpoint()
         alive(server)
         remaining = deadline - time.monotonic()
         if remaining <= 0:
-            raise StudyError("readiness timed out")
+            raise StudyError(f"readiness timed out ({last})")
         timeout_ms = max(1, int(1000 * remaining))
-        code = run(
-            [
-                engine,
-                origin + ready["path"],
-                "--requests",
-                "1",
-                "--concurrency",
-                "1",
-                "--timeout-ms",
-                str(timeout_ms),
-            ],
-            work,
-            2 + timeout_ms / 1000,
-            server=server,
-        )
+        with tempfile.TemporaryFile() as receipt:
+            code = run(
+                [
+                    engine, origin + ready["path"], "--requests", "1", "--concurrency", "1",
+                    "--timeout-ms", str(timeout_ms), "--json", "-",
+                ],
+                work, 2 + timeout_ms / 1000, server=server, stdout=receipt, stderr=subprocess.DEVNULL,
+            )
+            if code in (0, 3):
+                receipt.seek(0)
+                result = json.load(receipt)
+                last = f"HTTP {result['http_status_counts']}, transport {result['transport_error_counts']}"
         if code == 0 and time.monotonic() <= deadline:
             return
         if code not in (0, 3):

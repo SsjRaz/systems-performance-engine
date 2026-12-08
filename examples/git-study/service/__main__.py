@@ -1,6 +1,7 @@
 """Loopback service with a controlled delay for the Git revision study example."""
 
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from socketserver import TCPServer
 import sys
 import time
 
@@ -29,5 +30,13 @@ class Catalog(BaseHTTPRequestHandler):
         pass
 
 
-with ThreadingHTTPServer(("127.0.0.1", int(sys.argv[1])), Catalog) as server:
+class LoopbackServer(ThreadingHTTPServer):
+    def server_bind(self):
+        # This fixture already has a numeric loopback address. HTTPServer's reverse
+        # DNS lookup can block before listen() on a clean macOS machine.
+        TCPServer.server_bind(self)
+        self.server_name, self.server_port = self.server_address
+
+
+with LoopbackServer(("127.0.0.1", int(sys.argv[1])), Catalog) as server:
     server.serve_forever()
