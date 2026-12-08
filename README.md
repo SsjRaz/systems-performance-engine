@@ -2,7 +2,45 @@
 
 Systems Performance Engine (SPE) is a C++20 command-line tool for running concurrent HTTP and HTTPS workloads and comparing backend service performance.
 
-[Install the developer preview and run your first study](docs/DEVELOPER-PREVIEW.md) · [Read an example PostgreSQL diagnosis](docs/reports/postgresql-order-lookup.md)
+## Install the source developer preview
+
+On Apple Silicon with macOS 15 or later, Homebrew and Apple Command Line Tools, build SPE locally with one command.
+
+```sh
+brew install --build-from-source SsjRaz/spe/spe
+```
+
+Run `spe --version` to check the installation. To remove all installed versions, run `brew uninstall --force SsjRaz/spe/spe`. [Ubuntu source build, upgrades and diagnostic replay](docs/DEVELOPER-PREVIEW.md) · [Homebrew formula](https://github.com/SsjRaz/homebrew-spe)
+
+### Compare two revisions
+
+This quick start uses two commits of Spring’s Actuator guide. Have JDK 17 or 21 on PATH, allow the first Maven build to download dependencies, and leave loopback port 9001 available.
+
+```sh
+git clone https://github.com/spring-guides/gs-actuator-service.git
+cd gs-actuator-service
+git switch --detach dc25d4ce448c0c9088b77fb04757f705b6486fe0
+spe init --project complete --endpoint /hello-world --ready /hello-world \
+  --expect-fields '{"/content":"Hello, Stranger!"}'
+cat spe.json
+spe doctor
+spe study --baseline ed0da4578d4c542bbce29b3ad00193067d997d47 \
+  --candidate HEAD --diagnose --output study-results
+cat study-results/report.txt
+```
+
+Review the generated commands before running a study. SPE builds and launches each trusted revision, verifies the response and reports the paired performance change. An inconclusive result means the measurements could not resolve a meaningful change. [Example PostgreSQL diagnostic report](docs/reports/postgresql-order-lookup.md)
+
+### Supported workflows and limits
+
+| Study | Preview support |
+| --- | --- |
+| Local HTTP | A foreground service with a read-only GET and a verifiable response. Automatic discovery covers conventional Spring Boot Maven and Gradle projects. |
+| Docker Compose | One application and one PostgreSQL service with disposable volumes and verified seed data. Query-plan diagnosis supports PostgreSQL 16. |
+| Native CPU | Function-level sampling requires a supported Linux x86-64 executable with symbols. JVM method profiling is unavailable. |
+| Batch command | A foreground command with frozen input and verified output. The report covers elapsed time, CPU time or throughput. |
+
+Live workloads execute with your permissions. Use trusted repositories and inputs. [Configuration and platform requirements](docs/DEVELOPER-PREVIEW.md#supported-workflows)
 
 ## Why one Meilisearch query took twice as long after an upgrade
 
@@ -36,7 +74,7 @@ Help backend developers understand how code changes affect service performance b
 
 | Platform | Verification |
 | --- | --- |
-| macOS arm64 | Built and tested locally with Apple Clang 16 and libcurl 8.7.1. |
+| macOS arm64 | Homebrew source installation tested on macOS 15 and 26. |
 | Linux arm64 | Release and ASan/UBSan tests passed on Ubuntu 24.04 in Docker. |
 | Linux x86-64 | GitHub Actions runs Release and ASan/UBSan tests on Ubuntu 24.04. |
 | Windows | Unsupported. |

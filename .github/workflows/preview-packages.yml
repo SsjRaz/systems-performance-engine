@@ -1,4 +1,4 @@
-name: Developer preview packages
+name: Developer preview installation
 
 on:
   pull_request:
@@ -15,7 +15,7 @@ concurrency:
 
 jobs:
   build:
-    name: Build / ${{ matrix.target }}
+    name: Build and test installation / ${{ matrix.target }}
     strategy:
       fail-fast: false
       matrix:
@@ -49,41 +49,18 @@ jobs:
           cmake -S . -B build/preview -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF \
             -DCMAKE_CXX_COMPILER=/usr/bin/clang++ -DCMAKE_OSX_DEPLOYMENT_TARGET=15.0 -DCMAKE_OSX_SYSROOT="$sdk" \
             -DCURL_NO_CURL_CMAKE=ON -DCURL_LIBRARY="$sdk/usr/lib/libcurl.tbd" -DCURL_INCLUDE_DIR="$sdk/usr/include"
-      - name: Build and package the CLI
+      - name: Build the CLI and stage a runner-local install fixture
         run: |
           cmake --build build/preview --parallel 2
           scripts/package-preview.sh build/preview/spe build/assets
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: spe-${{ matrix.target }}
-          path: build/assets/
-          if-no-files-found: error
-          retention-days: 30
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      - name: Test installation, unprivileged study and uninstall in clean Ubuntu
         if: runner.os == 'Linux'
-        with:
-          name: preview-install-test
-          path: tests/preview_install.py
-          retention-days: 1
-
-  ubuntu-install:
-    name: Clean install / Ubuntu 24.04 x86-64
-    needs: build
-    runs-on: ubuntu-24.04
-    container: ubuntu:24.04@sha256:168a88cc61bdd95c8f871e3903d4e0a525e340c2b28a70dadd6d1503ecc7c391
-    timeout-minutes: 10
-    defaults:
-      run:
-        shell: bash
-    steps:
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
-        with:
-          name: spe-linux-x86_64
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
-        with:
-          name: preview-install-test
-      - name: Install, run an unprivileged study and uninstall
         run: |
+          docker run --rm -i --workdir /fixture \
+            --mount "type=bind,src=$PWD/build/assets,dst=/fixture,readonly" \
+            --mount "type=bind,src=$PWD/tests/preview_install.py,dst=/preview_install.py,readonly" \
+            ubuntu:24.04@sha256:168a88cc61bdd95c8f871e3903d4e0a525e340c2b28a70dadd6d1503ecc7c391 \
+            bash -euo pipefail -s <<'CHECK'
           trap 'echo "::error title=Package install step::Failed at shell line $LINENO ($BASH_COMMAND)"' ERR
           test ! -d .git
           test -z "$(command -v spe)"
@@ -92,39 +69,28 @@ jobs:
           apt-get update
           DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends ./spe-linux-x86_64.deb
           test "$(command -v spe)" = /usr/bin/spe
-          runuser -u nobody -- python3 preview_install.py /usr/share/systems-performance-engine
+          runuser -u nobody -- python3 /preview_install.py /usr/share/systems-performance-engine
           apt-get purge -y systems-performance-engine
           test ! -e /usr/bin/spe && test ! -e /usr/share/systems-performance-engine
-
-  macos-install:
-    name: Clean install / macOS 15 arm64
-    needs: build
-    runs-on: macos-15
-    timeout-minutes: 10
-    defaults:
-      run:
-        shell: bash
-    steps:
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
-        with:
-          name: spe-macos-arm64
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
-        with:
-          name: preview-install-test
+          CHECK
       - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        if: runner.os == 'macOS'
         with:
           python-version: '3.12'
-      - name: Install, run a study outside the checkout and uninstall
+      - name: Test the locally compiled Mac CLI outside the checkout and uninstall
+        if: runner.os == 'macOS'
         run: |
           trap 'echo "::error title=Package install step::Failed at shell line $LINENO ($BASH_COMMAND)"' ERR
+          assets="$PWD/build/assets"
+          cd "$(mktemp -d "$RUNNER_TEMP/spe-install.XXXXXX")"
           test ! -d .git && test "$(uname -m)" = arm64
           export PATH="$HOME/.local/bin:$(dirname "$(command -v python3)"):/usr/bin:/bin:/usr/sbin:/sbin"
           test -z "$(command -v spe)"
-          shasum -a 256 -c spe-macos-arm64.tar.gz.sha256
-          tar -xzf spe-macos-arm64.tar.gz
+          (cd "$assets" && shasum -a 256 -c spe-macos-arm64.tar.gz.sha256)
+          tar -xzf "$assets/spe-macos-arm64.tar.gz"
           mkdir -p "$HOME/.local/bin"
           install -m 0755 spe-macos-arm64/spe "$HOME/.local/bin/spe"
           test "$(command -v spe)" = "$HOME/.local/bin/spe"
-          python3 preview_install.py spe-macos-arm64/docs
+          python3 "$GITHUB_WORKSPACE/tests/preview_install.py" spe-macos-arm64/docs
           rm "$HOME/.local/bin/spe"
           test ! -e "$HOME/.local/bin/spe"

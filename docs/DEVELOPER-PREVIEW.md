@@ -2,43 +2,45 @@
 
 The preview compares two Git commits of a trusted application and reports how much performance changed. A diagnosed study collects additional evidence when the initial measurements establish a regression. [Read a PostgreSQL diagnostic report](reports/postgresql-order-lookup.md)
 
-## Get a prebuilt package
+## Install on Apple Silicon
 
-Open the **Developer preview packages** workflow for the revision you intend to test. Select a successful run and download **spe-linux-x86_64** or **spe-macos-arm64** under **Artifacts**. Unzip the downloaded artifact and run the matching commands in that directory. GitHub requires a signed-in account for draft workflow artifacts, which expire after 30 days. Both packages include their source commit and tree in `BUILD-INFO`. [Package builds](https://github.com/SsjRaz/systems-performance-engine/actions/workflows/preview-packages.yml)
-
-**Ubuntu 24.04 on x86-64**
+Install the preview with Homebrew and Apple Command Line Tools on macOS 15 or later.
 
 ```sh
-sha256sum -c spe-linux-x86_64.deb.sha256
-sudo apt install ./spe-linux-x86_64.deb
+brew install --build-from-source SsjRaz/spe/spe
+spe --version
+brew test SsjRaz/spe/spe
+```
+
+Homebrew verifies the source archive, compiles SPE on your Mac and installs a private Python environment for project discovery. The exact source commit and tree are in `$(brew --prefix spe)/share/spe/BUILD-INFO`. To upgrade, run `brew update` followed by `brew upgrade --build-from-source SsjRaz/spe/spe`. To remove every installed SPE version, run `brew uninstall --force SsjRaz/spe/spe`. You can also remove the tap with `brew untap SsjRaz/spe`. Your study results stay in the directory you chose. [Formula and Git/CMake fallback](https://github.com/SsjRaz/homebrew-spe)
+
+## Build from source on Ubuntu 24.04
+
+```sh
+sudo apt-get update
+sudo apt-get install --no-install-recommends git cmake make g++-13 libcurl4-openssl-dev libssl-dev python3 python3-yaml
+git clone --branch v0.6.0-preview.1 --depth 1 https://github.com/SsjRaz/systems-performance-engine.git
+cd systems-performance-engine
+cmake -S . -B build/release -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_COMPILER=g++-13 -DBUILD_TESTING=OFF
+cmake --build build/release --target spe --parallel 2
+export PATH="$PWD/build/release:$PATH"
 spe --version
 ```
 
-APT installs the Git, Python, YAML and native library dependencies. For uninstall, run `sudo apt remove systems-performance-engine`. The example report is installed at `/usr/share/systems-performance-engine/example-report.md`.
-
-**macOS 15 on Apple Silicon**
-
-```sh
-shasum -a 256 -c spe-macos-arm64.tar.gz.sha256
-tar -xzf spe-macos-arm64.tar.gz
-mkdir -p "$HOME/.local/bin"
-install -m 0755 spe-macos-arm64/spe "$HOME/.local/bin/spe"
-export PATH="$HOME/.local/bin:$PATH"
-spe --version
-```
-
-Add the PATH line to your shell profile for future terminals. Git and Python 3.10+ on PATH are required for studies. Install PyYAML into that Python environment for YAML project discovery (a virtual environment is supported). The binary uses Apple's system libraries and an ad-hoc signature. Developer ID signing and notarization are pending. The report is in `spe-macos-arm64/docs/example-report.md`. For uninstall, remove `"$HOME/.local/bin/spe"`. Both platforms keep study results in the output directory you selected.
+This builds inside the checkout. The PATH setting applies to the current shell.
 
 ## Replay the measured example
 
-Both packages include the evidence for the order lookup report. Use an empty directory and the example archive from the installed Ubuntu data directory or from `spe-macos-arm64/docs` in the extracted macOS package.
+The Homebrew installation includes the observations from the PostgreSQL order lookup study. To reproduce its verdict in a fresh directory, run the following commands.
 
 ```sh
-tar -xf /path/to/automated-diagnosis-linux.tar.gz
+evidence="$(brew --prefix spe)/share/spe/automated-diagnosis-linux.tar.gz"
+cd "$(mktemp -d)"
+tar -xzf "$evidence"
 spe analyze automated-diagnosis/postgres/regression/manifest.json
 ```
 
-The analyzer can reproduce the recorded regression without Java, Docker or an application checkout.
+For a Git/CMake build, use `benchmarks/evidence/automated-diagnosis-linux.tar.gz` from the SPE checkout as the evidence file. Replay requires only SPE and the recorded files.
 
 ## Run your first study
 
@@ -72,9 +74,4 @@ A locally packaged Release CLI ran the commands above on a Debian 13 x86-64 VM w
 | Native CPU diagnosis | A Linux x86-64 foreground ELF, symbols, GNU build ID, binutils, gperftools, a read-only dataset and an existing successful-request log. JVM function diagnosis is pending. |
 | Command study | A foreground batch command, frozen input and verified output. Reports elapsed time, CPU time or work-unit throughput. Function-level diagnosis is unavailable for this workload. |
 
-The tested packages target Ubuntu 24.04 x86-64 and macOS 15 arm64. Workloads, source builds and containers run with your local permissions. Use a repository, data and commands you trust. Review retained logs before sharing an application's results. [Study configurations and limits](STUDY.md)
-
-
-## Promoting a reviewed build
-
-After integration, use the successful package workflow run for the approved `main` commit. Download both platform artifacts, check their SHA-256 files and confirm the packaged `BUILD-INFO` identifies that source tree. Attach both native packages and their checksum files to a draft GitHub prerelease. Publishing that prerelease gives unauthenticated users stable downloads. This workflow only builds and tests artifacts.
+Workloads, source builds and containers run with your local permissions. Use a repository, data and commands you trust. Review retained logs before sharing an application's results. [Study configurations and limits](STUDY.md)
