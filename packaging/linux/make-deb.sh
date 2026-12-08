@@ -21,7 +21,7 @@ export CXXFLAGS="$(dpkg-buildflags --get CPPFLAGS) $(dpkg-buildflags --get CXXFL
 export LDFLAGS="$(dpkg-buildflags --get LDFLAGS)"
 multiarch=$(dpkg-architecture -qDEB_HOST_MULTIARCH)
 cmake -S . -B /build -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF \
-    -DSPE_SOURCE_REVISION="$commit" -DSPE_PYTHON_EXECUTABLE=/usr/bin/python3 \
+    -DSPE_SOURCE_REVISION="$commit" -DSPE_PYTHON_EXECUTABLE=/usr/bin/python3 -DSPE_GIT_EXECUTABLE=/usr/bin/git \
     -DCURL_NO_CURL_CMAKE=ON -DCURL_LIBRARY="/usr/lib/$multiarch/libcurl.so" \
     -DCURL_INCLUDE_DIR="/usr/include/$multiarch"
 cmake --build /build --parallel 2 --target spe
