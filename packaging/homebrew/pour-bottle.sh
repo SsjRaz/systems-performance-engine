@@ -22,6 +22,9 @@ archives=("$out"/*."$tag".bottle.tar.gz)
 # Homebrew bootstraps Git for taps where needed. This uses normal tap trust checks.
 brew tap SsjRaz/spe
 cp "$out/spe.rb" "$tap/Formula/spe.rb"
+# Ask Homebrew to resolve the fully-qualified install before querying its cache.
+# Homebrew records formula-scoped trust for this explicit install request.
+brew install --dry-run --formula "$formula"
 cache=$(brew --cache --bottle-tag="$tag" "$formula")
 [[ -n "$cache" && "$cache" == "$(brew --cache)"/downloads/* ]]
 mkdir -p "$(dirname "$cache")"

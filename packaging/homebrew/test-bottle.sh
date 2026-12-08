@@ -30,10 +30,9 @@ export GIT_COMMITTER_DATE="$GIT_AUTHOR_DATE"
 git -C "$tap" -c user.email=noreply@github.com -c user.name='SPE Release' commit -am 'Build the preview.1 revision 1 bottle candidate'
 unset GIT_AUTHOR_DATE GIT_COMMITTER_DATE
 
-brew fetch --build-from-source "$formula"
+brew install --build-bottle "$formula"
 source_archive=$(brew --cache --build-from-source "$formula")
 [[ $(shasum -a 256 "$source_archive" | cut -d ' ' -f 1) == "$source_sha256" ]]
-brew install --build-bottle "$formula"
 keg=$(brew --prefix "$formula")
 file -Lb "$keg/bin/spe" | grep -Fx 'Mach-O 64-bit executable arm64'
 xcrun vtool -show-build "$keg/bin/spe" | awk -v major="$major" '$1 == "minos" && ($2 == major || $2 == major ".0" || $2 == major ".0.0") {found=1} END {exit !found}'
