@@ -14,15 +14,15 @@ An updated installer uses the same receipt, `com.github.ssjraz.spe`. To inspect 
 
 ## Developer ID and notarization
 
-Use a controlled signing Mac with a Developer ID Application certificate, a Developer ID Installer certificate, their private keys in the keychain and access to Apple's timestamp service. Set `SPE_APPLICATION_IDENTITY`, `SPE_INSTALLER_IDENTITY` to the complete certificate names and `SPE_TEAM_ID` to the corresponding Team ID before running the builder. It checks each native code object's architecture, deployment target, loader paths, library dependencies and signature. Signed builds use the hardened runtime and secure timestamps. Package signing has a separate identity check.
+Use a controlled signing Mac with a Developer ID Application certificate, a Developer ID Installer certificate, their private keys in the keychain and access to Apple's timestamp service. Set `SPE_APPLICATION_IDENTITY`, `SPE_INSTALLER_IDENTITY` to the complete certificate names and `SPE_TEAM_ID` to the corresponding Team ID before running the builder. It checks each native code object's architecture, deployment target, loader paths, library dependencies and signature. Signed builds use the hardened runtime and secure timestamps. The builder re-expands the signed flat installer, verifies its leaf signer and checks each nested code signature, team, secure timestamp and hardened runtime.
 
-Approve and scan the signed package bytes before submitting them to Apple. Supply the reviewed SHA-256 and a preconfigured notarytool keychain profile to the explicit notarization step.
+Approve and scan the signed package bytes before submitting them to Apple. Keep all three signing identity variables set. Supply the reviewed SHA-256 and a preconfigured notarytool keychain profile to the explicit notarization step.
 
 ```sh
 packaging/macos/notarize.sh /private/output/spe-arm64.pkg "$REVIEWED_SHA256" "$KEYCHAIN_PROFILE"
 ```
 
-The script requires an Accepted result, staples and verifies the ticket, assesses the result with Gatekeeper and writes a new digest beside the stapled package. Review the final stapled bytes, then test on disposable stock Apple Silicon guests with Gatekeeper enabled, including macOS 26.0.1. A current hosted macOS image only verifies its installed patch version.
+The script requires an Accepted result, retains the notary submission and JSON log, staples and verifies the ticket, repeats signature checks on the expanded final payload, assesses the result with Gatekeeper and writes a new digest beside the stapled package. Review the final stapled bytes, then test on disposable stock Apple Silicon guests with Gatekeeper enabled, including macOS 26.0.1. A current hosted macOS image only verifies its installed patch version.
 
 ## Source and licensing
 

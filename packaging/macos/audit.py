@@ -1,9 +1,9 @@
 """Verify every payload symlink and Mach-O; sign individual code objects on a signing builder."""
 
+import argparse
 import os
 from pathlib import Path
 import subprocess
-import sys
 
 
 def read(*args):
@@ -36,7 +36,15 @@ def inspect_binary(path):
 
 
 def main():
-    root = Path(sys.argv[1]).resolve(strict=True)
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("payload", type=Path)
+    parser.add_argument("--sign", action="store_true", help="sign staged code before verification")
+    args = parser.parse_args()
+    root = args.payload.resolve(strict=True)
+    identity = os.environ.get("SPE_APPLICATION_IDENTITY")
+    team = os.environ.get("SPE_TEAM_ID")
+    if bool(identity) != bool(team) or args.sign and not identity:
+        parser.error("Developer ID Application identity and team must be supplied together")
     native = []
     # Mach-O and universal binary magic, in either byte order.
     magic = {bytes.fromhex(value) for value in (
@@ -57,13 +65,22 @@ def main():
     if not all(expected / name in native for name in ("spe", "git", "python3.13")):
         raise ValueError("A required native executable is missing")
     for path in native:
-        if identity := os.environ.get("SPE_APPLICATION_IDENTITY"):
+        if args.sign:
             subprocess.run(["codesign", "--force", "--options", "runtime", "--timestamp",
                             "--sign", identity, path], check=True)
-            metadata = read("codesign", "--display", "--verbose=4", path)
-            if "TeamIdentifier=" + os.environ["SPE_TEAM_ID"] not in metadata.splitlines():
-                raise ValueError(f"Unexpected signing team: {path}")
-        subprocess.run(["codesign", "--verify", "--strict", path], check=True)
+        verify = ["codesign", "--verify", "--strict"]
+        if identity:
+            # Apple Developer ID Application leaf and issuer certificate extensions.
+            requirement = ('anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] exists '
+                           'and certificate leaf[field.1.2.840.113635.100.6.1.13] exists '
+                           f'and certificate leaf[subject.OU] = "{team}"')
+            verify.extend(["-R", requirement])
+            metadata = read("codesign", "--display", "--verbose=4", path).splitlines()
+            if ("Authority=" + identity not in metadata or "TeamIdentifier=" + team not in metadata
+                    or not any("(runtime)" in line for line in metadata)
+                    or not any(line.startswith("Timestamp=") for line in metadata)):
+                raise ValueError(f"Unexpected code signature, timestamp or runtime options: {path}")
+        subprocess.run([*verify, path], check=True)
     print(f"Verified {len(native)} arm64 Mach-O files for macOS 15.0 and later")
 
 

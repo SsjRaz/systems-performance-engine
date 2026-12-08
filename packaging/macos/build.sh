@@ -104,23 +104,24 @@ sed -i '' 's|"python3"|"/usr/local/libexec/spe/bin/python3.13"|g' "$docs/git-stu
 cp "$src/benchmarks/evidence/automated-diagnosis-linux.tar.gz" "$docs/"
 printf 'version=%s\nsource_commit=%s\nsource_tree=%s\n' "$version" "$commit" "$tree" > "$docs/BUILD-INFO"
 sign_args=()
+code_sign_args=()
 if [[ -n ${SPE_APPLICATION_IDENTITY:-} || -n ${SPE_INSTALLER_IDENTITY:-} || -n ${SPE_TEAM_ID:-} ]]; then
     : "${SPE_APPLICATION_IDENTITY:?set Developer ID Application identity}"
     : "${SPE_INSTALLER_IDENTITY:?set Developer ID Installer identity}"
     : "${SPE_TEAM_ID:?set Apple Developer Team ID}"
     [[ $SPE_APPLICATION_IDENTITY == "Developer ID Application: "* && $SPE_APPLICATION_IDENTITY == *" ($SPE_TEAM_ID)" ]]
     [[ $SPE_INSTALLER_IDENTITY == "Developer ID Installer: "* && $SPE_INSTALLER_IDENTITY == *" ($SPE_TEAM_ID)" ]]
+    code_sign_args=(--sign)
     sign_args=(--sign "$SPE_INSTALLER_IDENTITY" --timestamp)
 fi
-"$runtime/bin/python3.13" -I -B "$recipe/audit.py" "$payload"
+"$runtime/bin/python3.13" -I -B "$recipe/audit.py" "$payload" ${code_sign_args[@]+"${code_sign_args[@]}"}
 pkgbuild --root "$payload" --install-location / --ownership recommended \
     --identifier com.github.ssjraz.spe --version "$version.$SOURCE_DATE_EPOCH" "$work/component.pkg"
 # Bash 3 on macOS treats expansion of empty arrays as unbound with nounset.
 productbuild --distribution "$recipe/distribution.xml" --package-path "$work" \
     ${sign_args[@]+"${sign_args[@]}"} "$work/spe-arm64.pkg"
 if [[ -n ${SPE_INSTALLER_IDENTITY:-} ]]; then
-    pkgutil --check-signature "$work/spe-arm64.pkg" > "$work/signature.txt"
-    grep -F "$SPE_INSTALLER_IDENTITY" "$work/signature.txt"
+    "$recipe/verify-package.sh" "$work/spe-arm64.pkg"
 fi
 (
     cat "$docs/BUILD-INFO" "$recipe/sources.lock"
