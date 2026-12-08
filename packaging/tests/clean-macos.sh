@@ -4,14 +4,14 @@ set -eu
 export LC_ALL=C
 usage() {
     echo "usage: $0 EXACT_OS_VERSION pkg /absolute/candidate.pkg EXPECTED_SHA256 EXPECTED_TEAM_ID" >&2
-    echo "       $0 EXACT_OS_VERSION bottle /absolute/verified-bottle-directory" >&2
+    echo "       $0 EXACT_OS_VERSION bottle /absolute/bottle-directory EXPECTED_MANIFEST_SHA256" >&2
     exit 2
 }
 [ "$#" -ge 3 ] || usage
 version=$1
 kind=$2
 artifact=$3
-case "$kind:$#" in pkg:5|bottle:3) ;; *) usage ;; esac
+case "$kind:$#" in pkg:5|bottle:4) ;; *) usage ;; esac
 case "$artifact" in /*) ;; *) usage ;; esac
 case "$version" in 15.*|26.*) ;; *) usage ;; esac
 test "$(id -u)" != 0
@@ -87,6 +87,8 @@ if [ "$kind" = pkg ]; then
     done
     sh "$checks/installed-study.sh" /usr/local/bin/spe
 else
+    digest=$(shasum -a 256 "$artifact/bottle.sha256")
+    test "${digest%% *}" = "$4"
     test "$(brew --prefix)" = /opt/homebrew
     bash "$checks/../homebrew/pour-bottle.sh" "$artifact"
 fi

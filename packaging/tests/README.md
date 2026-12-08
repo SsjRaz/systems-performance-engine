@@ -12,10 +12,10 @@ Log in as an ordinary admin user. Supply the absolute path to the signed, notari
 sh clean-macos.sh 26.0.1 pkg /path/to/spe-arm64.pkg "$REVIEWED_SHA256" "$EXPECTED_TEAM_ID"
 ```
 
-For a bottle test, start from a separate clean snapshot with supported Apple Silicon Homebrew in its default prefix, working Git for Homebrew itself, and no developer tools. Supply the checked-out packaging and test scripts in repository layout, together with the checksum-verified bottle review directory. The pour helper verifies the installed bottle receipt and runs the same study.
+For a bottle test, start from a separate clean snapshot with supported Apple Silicon Homebrew in its default prefix, working Git for Homebrew itself, and no developer tools. Supply the checked-out packaging and test scripts in repository layout, together with the bottle review directory and the SHA-256 of its `bottle.sha256` from the reviewer's independent build record. The pour helper verifies the installed bottle receipt and runs the same study.
 
 ```sh
-sh packaging/tests/clean-macos.sh 26.0.1 bottle /path/to/reviewed-bottle-directory
+sh packaging/tests/clean-macos.sh 26.0.1 bottle /path/to/reviewed-bottle-directory "$REVIEWED_MANIFEST_SHA256"
 ```
 
 Use the exact observed `15.x.y` for a macOS 15 test. Preserve stdout, stderr, exit status, input identities, and OS/build with the review evidence. Revert the disposable VM to its pre-install snapshot after each test. A missed image, untrusted installer, unavailable Homebrew dependency bottle or developer-tools prompt leaves that case pending. [Apple Virtualization framework](https://developer.apple.com/documentation/virtualization/running-macos-in-a-virtual-machine-on-apple-silicon)
