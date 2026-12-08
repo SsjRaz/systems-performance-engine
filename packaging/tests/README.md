@@ -9,10 +9,10 @@ Use a disposable Apple Silicon Mac or macOS VM on an Apple host. For early Tahoe
 Log in as an ordinary admin user. Supply the absolute path to the signed, notarized candidate downloaded through the normal quarantine-preserving path, an independently reviewed SHA-256, and the expected ten-character Apple Developer Team ID from the release reviewer. The guest checks the original quarantine metadata, the installer certificate's Team ID, and the installed native executable signatures. The guest verifies the OS, architecture, clean state, developer-tools receipts, Gatekeeper assessment and installer digest, installs with the system installer, then runs the study as the logged-in user.
 
 ```sh
-sh clean-macos.sh 26.0.1 pkg /path/to/spe-arm64.pkg "$REVIEWED_SHA256" "$EXPECTED_TEAM_ID"
+sh packaging/tests/clean-macos.sh 26.0.1 pkg /path/to/spe-arm64.pkg "$REVIEWED_SHA256" "$EXPECTED_TEAM_ID"
 ```
 
-For a bottle test, start from a separate clean snapshot with supported Apple Silicon Homebrew in its default prefix, working Git for Homebrew itself, and no developer tools. Supply the checked-out packaging and test scripts in repository layout, together with the bottle review directory and the SHA-256 of its `bottle.sha256` from the reviewer's independent build record. The pour helper verifies the installed bottle receipt and runs the same study.
+For a bottle test, start from a separate clean snapshot with a fresh Apple Silicon Homebrew installation in its default prefix and no developer tools. Let Homebrew bootstrap Git through its normal installer when needed. A developer-tools prompt counts as a failed test. Supply the packaging and test scripts in repository layout, together with the bottle review directory and the SHA-256 of its `bottle.sha256` from the reviewer's independent build record. The pour helper verifies that SPE and each runtime dependency were poured from bottles and runs the same study.
 
 ```sh
 sh packaging/tests/clean-macos.sh 26.0.1 bottle /path/to/reviewed-bottle-directory "$REVIEWED_MANIFEST_SHA256"
