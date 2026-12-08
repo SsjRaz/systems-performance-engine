@@ -71,3 +71,5 @@ shasum -a 256 "${archives[0]}" "${jsons[0]}" spe.rb > bottle.sha256
 brew uninstall "$formula"
 brew untap SsjRaz/spe
 "$here/pour-bottle.sh" "$out"
+brew linkage --test "$formula"
+brew test "$formula"

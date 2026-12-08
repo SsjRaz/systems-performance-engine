@@ -53,6 +53,4 @@ assert {"python@3.13", "git"} <= seen and "cmake" not in seen
 PY
 grep -Fx 'source_commit=f49cda0f75f326469a940d29dc647fcbfb8533d8' "$keg/share/spe/BUILD-INFO"
 grep -Fx 'source_tree=7d6caece6d4d0f6bf182b99f225c725f13ea8b93' "$keg/share/spe/BUILD-INFO"
-brew linkage --test "$formula"
-brew test "$formula"
 sh "$here/../tests/installed-study.sh" "$prefix/bin/spe"
