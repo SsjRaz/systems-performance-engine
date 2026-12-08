@@ -8,13 +8,13 @@ set -euo pipefail
 pkg=$(cd "$(dirname "$1")" && pwd -P)/$(basename "$1")
 test -f "$pkg"
 [[ $2 =~ ^[0-9a-f]{64}$ ]]
-test "$(shasum -a 256 "$pkg" | awk '{print $1}')" = "$2"
 recipe=$(cd "$(dirname "$0")" && pwd -P)
-"$recipe/verify-package.sh" "$pkg"
 result="$(dirname "$pkg")/notarized"
 mkdir -m 0700 "$result"
 cp "$pkg" "$result/spe-arm64.pkg"
 cd "$result"
+test "$(shasum -a 256 spe-arm64.pkg | awk '{print $1}')" = "$2"
+"$recipe/verify-package.sh" "$PWD/spe-arm64.pkg"
 xcrun notarytool submit spe-arm64.pkg --keychain-profile "$3" --wait --output-format plist > notarization.plist
 ticket=$(plutil -extract id raw -o - notarization.plist)
 xcrun notarytool log "$ticket" --keychain-profile "$3" notary-log.json
