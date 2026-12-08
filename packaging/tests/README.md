@@ -1,6 +1,6 @@
 # Testing an installed SPE candidate
 
-Run the test kit for the same revision as the packaging recipe. Use a fresh image for each OS and package format. Keep artifacts and logs inside the review environment. A compiler-equipped macOS builder can run a smoke test, but cannot establish a clean-machine result.
+Run the test kit for the same revision as the packaging recipe. Use a fresh image for each OS and package format. Keep artifacts and logs inside the review environment. The standalone smoke on a compiler-equipped macOS builder sets `SPE_TEST_SHIMS=1` to detect accidental lookup of system Git or Python. The clean-machine result requires a separate guest using its normal PATH.
 
 ## Apple Silicon guests
 

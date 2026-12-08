@@ -25,4 +25,28 @@ test -x "$spe" && test -x "$git" && test -x "$python" || exit 1
 checks=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 suite=$checks/../../tests/preview_install.py
 if [ ! -f "$suite" ]; then suite=$checks/preview_install.py; fi  # Copied clean-VM test kit.
-exec "$python" -I "$suite" "$data" --spe "$spe" --git "$git" --two-revisions
+set -- "$python" -I "$suite" "$data" --spe "$spe" --git "$git" --two-revisions
+if [ "${SPE_TEST_SHIMS:-0}" = 1 ]; then
+    # Hosted standalone smoke only: detect any subprocess which silently used
+    # the developer image's Git or Python, even if a later fallback succeeds.
+    test "$spe" = /usr/local/bin/spe
+    shadow=$(mktemp -d)
+    trap 'rm -rf "$shadow"' EXIT
+    for name in git python3; do
+        cat > "$shadow/$name" <<'CHECK'
+#!/bin/sh
+printf '%s\n' "$0" >> "${0%/*}/attempts"
+exit 127
+CHECK
+        chmod 0755 "$shadow/$name"
+    done
+    status=0
+    PATH="$shadow:$PATH" "$@" || status=$?
+    if [ -f "$shadow/attempts" ]; then
+        echo "The package invoked a developer-image tool through PATH:" >&2
+        cat "$shadow/attempts" >&2
+        exit 1
+    fi
+    exit "$status"
+fi
+exec "$@"
