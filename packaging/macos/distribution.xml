@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<installer-gui-script minSpecVersion="2">
+  <title>Systems Performance Engine</title>
+  <options customize="never" hostArchitectures="arm64"/>
+  <domains enable_localSystem="true" enable_currentUserHome="false" enable_anywhere="false"/>
+  <volume-check><allowed-os-versions><os-version min="15.0"/></allowed-os-versions></volume-check>
+  <choices-outline><line choice="spe"/></choices-outline>
+  <choice id="spe" visible="false"><pkg-ref id="com.github.ssjraz.spe"/></choice>
+  <pkg-ref id="com.github.ssjraz.spe" onConclusion="none">component.pkg</pkg-ref>
+</installer-gui-script>
