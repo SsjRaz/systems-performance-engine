@@ -5,7 +5,7 @@
    sha256 "d495c61e40c1318e1f8c7206a0070807771106a9a36ba3061c41e55e6e047abd"
    license "Apache-2.0"
 +  revision 1
- 
+
    depends_on "cmake" => :build
    depends_on arch: :arm64
    depends_on :macos
@@ -13,13 +13,13 @@
    depends_on "python@3.13"
    uses_from_macos "curl"
 -  uses_from_macos "git"
- 
+
    on_macos do
      depends_on macos: :sequoia
 @@ -36,9 +37,17 @@
      end
      inreplace "src/main.cpp", 'command{"python3",', "command{\"#{libexec}/venv/bin/python3.13\","
- 
+
 -    system "cmake", "-S", ".", "-B", "build", *std_cmake_args, "-DCURL_NO_CURL_CMAKE=ON"
 +    # Apple ships a Git launcher on machines without the developer tools.
 +    git = formula_opt_bin("git")/"git"
