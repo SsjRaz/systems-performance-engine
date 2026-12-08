@@ -6,6 +6,7 @@ import plistlib
 from pathlib import Path
 import re
 import subprocess
+from runpy import run_path
 
 
 def version(value):
@@ -68,6 +69,9 @@ def main():
     inspected = set()
     python = (keg / "libexec/cpython/bin/python3.13").resolve()
     checked_python = False
+    # Apply the same Mach-O load-command checks used by the standalone source build.
+    mac_audit = Path(__file__).resolve().parents[1] / "macos/audit.py"
+    inspect_system_linkage = run_path(str(mac_audit))["inspect_system_linkage"]
     print("path\tminimum_macos\ttested_limit\tcodesign_strict")
     for root in kegs:
         if not root.is_dir():
@@ -84,6 +88,8 @@ def main():
                 seen.add(identity)
                 if not macho_runtime(path):
                     continue
+                if root == keg:
+                    inspect_system_linkage(path)
                 result = subprocess.check_output([vtool, "-arch", "arm64", "-show-build", path], text=True)
                 target = minimum(result)
                 subprocess.run(["/usr/bin/codesign", "--verify", "--strict", *signature_target(path)], check=True)

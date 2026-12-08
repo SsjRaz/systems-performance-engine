@@ -14,9 +14,7 @@ def system_library(path):
     return path.startswith(("/usr/lib/", "/System/Library/")) and ".." not in Path(path).parts
 
 
-def inspect_binary(path):
-    if read("lipo", "-archs", path).split() != ["arm64"]:
-        raise ValueError(f"Unexpected architecture: {path}")
+def inspect_system_linkage(path):
     dependencies = read("otool", "-L", path).splitlines()[1:]
     for row in dependencies:
         dep = row.strip().split(" (compatibility version", 1)[0]
@@ -24,11 +22,20 @@ def inspect_binary(path):
             raise ValueError(f"{path} loads an external library: {dep}")
 
     commands = read("otool", "-l", path)
-    minima = []
     for line in commands.splitlines():
         fields = line.split()
         if fields in (["cmd", "LC_RPATH"], ["cmd", "LC_DYLD_ENVIRONMENT"]):
             raise ValueError(f"Unexpected dynamic loader override: {path}")
+    return commands
+
+
+def inspect_binary(path):
+    if read("lipo", "-archs", path).split() != ["arm64"]:
+        raise ValueError(f"Unexpected architecture: {path}")
+    commands = inspect_system_linkage(path)
+    minima = []
+    for line in commands.splitlines():
+        fields = line.split()
         if fields[:1] == ["minos"]:
             minima.append(tuple(map(int, fields[1].split("."))))
     if not minima or any((v + (0, 0))[:3] > (15, 0, 0) for v in minima):
