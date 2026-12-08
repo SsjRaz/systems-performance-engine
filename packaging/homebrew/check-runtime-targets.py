@@ -1,0 +1,79 @@
+#!/usr/bin/env python3
+"""Inspect the arm64 deployment target of installed SPE and Homebrew runtime code."""
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+
+
+def version(value):
+    parts = value.split(".")
+    if not 1 <= len(parts) <= 3 or not all(p.isdecimal() for p in parts):
+        raise ValueError(f"invalid macOS version {value!r}")
+    return tuple(map(int, parts + ["0"] * (3 - len(parts))))
+
+
+def minimum(output):
+    for command in output.split("Load command "):
+        if "cmd LC_BUILD_VERSION" in command and re.search(r"(?m)^\s*platform\s+MACOS\s*$", command):
+            match = re.search(r"(?m)^\s*minos\s+([\d.]+)\s*$", command)
+        elif "cmd LC_VERSION_MIN_MACOSX" in command:
+            match = re.search(r"(?m)^\s*version\s+([\d.]+)\s*$", command)
+        else:
+            continue
+        if match:
+            return match[1]
+    raise ValueError(f"missing arm64 macOS deployment target: {output.strip()}")
+
+
+def macho_runtime(path):
+    with path.open("rb") as stream:
+        header = stream.read(16)
+    if header[:4] == bytes.fromhex("cffaedfe"):  # thin 64-bit Mach-O
+        return int.from_bytes(header[12:16], "little") in (2, 6, 8)  # executable, dylib, bundle
+    # Universal Mach-O: skip static inputs; vtool will select the arm64 slice.
+    if header[:4] in (bytes.fromhex("cafebabe"), bytes.fromhex("cafebabf")):
+        return path.suffix != ".o" and 0 < int.from_bytes(header[4:8], "big") <= 32
+    return False
+
+
+def main():
+    keg = Path(subprocess.check_output(["brew", "--prefix", "spe"], text=True).strip()).resolve()
+    cellar = keg.parent.parent
+    dependencies = json.loads((keg / "INSTALL_RECEIPT.json").read_bytes())["runtime_dependencies"]
+    kegs = [keg] + [cellar / dep["full_name"].split("/")[-1] / dep["pkg_version"] for dep in dependencies]
+    major = subprocess.check_output(["sw_vers", "-productVersion"], text=True).split(".")[0]
+    limit = {"15": "15.0", "26": "26.0.1"}[major]
+    vtool = subprocess.check_output(["xcrun", "--find", "vtool"], text=True).strip()
+    seen = set()
+    inspected = set()
+    print("path\tminimum_macos\ttested_limit")
+    for root in kegs:
+        if not root.is_dir():
+            raise ValueError(f"missing dependency: {root}")
+        for directory, _, files in os.walk(root):
+            for filename in sorted(files):
+                path = Path(directory, filename)
+                if path.is_symlink() or not path.is_file():
+                    continue
+                identity = (path.stat().st_dev, path.stat().st_ino)
+                if identity in seen:
+                    continue
+                seen.add(identity)
+                if not macho_runtime(path):
+                    continue
+                result = subprocess.check_output([vtool, "-arch", "arm64", "-show-build", path], text=True)
+                target = minimum(result)
+                print(f"{path.relative_to(cellar)}\t{target}\t{limit}")
+                if version(target) > version(limit):
+                    raise ValueError(f"{path} requires macOS {target}, above {limit}")
+                inspected.add(root.parent.name)
+    missing = {"spe", "python@3.13", "git"} - inspected
+    if missing:
+        raise ValueError(f"no arm64 runtime code found for {sorted(missing)}")
+
+
+if __name__ == "__main__":
+    main()
