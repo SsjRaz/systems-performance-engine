@@ -174,7 +174,12 @@ def review(args):
               re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.+@~-]*", item.name), "Invalid build material")
         target = args.evidence / ("material-" + item.name)
         check(not target.exists(), "Duplicate material name")
-        shutil.copyfile(item, target)
+        # Build records are retained as text evidence on the public CI run.
+        with item.open("rb") as record:
+            data = record.read(2 * 1024 * 1024 + 1)
+        check(len(data) <= 2 * 1024 * 1024 and b"\x00" not in data, "Expected a small text build record")
+        data.decode("utf-8", errors="strict")
+        target.write_bytes(data)
         materials.append({"name": item.name, "sha256": filehash(target)})
     check(filehash(artifact) == original, "Artifact changed during review")
     flags_for_version = [f"--database={args.database.resolve()}"] if args.database else []
