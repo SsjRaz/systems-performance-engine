@@ -44,6 +44,7 @@ class CommandWorkload(unittest.TestCase):
             self.config,
             "--output",
             self.root / out,
+            *(["--diagnose"] if out == "changed" else []),
         ]
 
     def study(self, out, candidate=None, expected=0):
@@ -68,6 +69,9 @@ class CommandWorkload(unittest.TestCase):
 
     def test_algorithm_and_control(self):
         changed = self.study("changed", self.slow)
+        diagnosis = json.loads((changed / "diagnosis.json").read_bytes())
+        self.assertEqual(diagnosis["status"], "unsupported")
+        self.assertFalse((changed / "diagnostics").exists())
         report = json.loads((changed / "report.json").read_text())
         self.assertEqual(self.analyze(changed), report)
         self.assertEqual(report["verdict"], "regression")

@@ -80,8 +80,8 @@ Run this from the SPE repository root with Git, Python 3.10+, CMake, the native 
   mv "$query.tmp" "$query"
   git commit -qam "Compute the predicate on every order"
 
-  "$spe" study --baseline main --candidate HEAD --config spe.json --output changed
-  "$spe" study --baseline main --candidate main --config spe.json --output control
+  "$spe" study --baseline main --candidate HEAD --diagnose --output changed
+  "$spe" study --baseline main --candidate main --diagnose --output control
 )
 ```
 
@@ -109,6 +109,24 @@ This backend supports two trusted services on a local Unix-socket Docker daemon.
 `environment.json` records the Docker and Compose versions, Git revisions, application and database image identities, Compose configuration and SQL hashes, observed dataset fingerprints, per-run container and volume identities, and teardown status. Use it alongside `manifest.json`, the native per-run JSON files and `report.json`. A fresh volume isolates database contents. The example's fingerprint query reads every row before timing, so the results describe a warmed dataset. Host load and application warmup can still affect latency.
 
 To exercise the full Compose integration suite, add `-DSPE_TEST_COMPOSE=ON` when configuring the SPE build. Build the engine and run `ctest --test-dir build/release -R compose_postgres_study --output-on-failure`. A local Docker daemon is required when this test is enabled. The suite saves both study reports and the PostgreSQL execution plans under `build/release/test-results/compose/`.
+
+## Diagnose a PostgreSQL regression
+
+Run the Compose example above, or run this in your own trusted application checkout after reviewing `spe.json`.
+
+```sh
+spe study --baseline main --candidate HEAD --diagnose --output study-results
+```
+
+SPE reads `./spe.json` by default. Use `--config FILE` to select another file. A primary regression triggers two additional pairs in opposite orders. Each replay gets the same built images, fresh database volume, seed, dataset checks, endpoint, verification policy and request budget. The independent primary verdict remains replayable with `spe analyze study-results/manifest.json`. An improvement or inconclusive verdict skips collection.
+
+The PostgreSQL 16 adapter requires the standard server entrypoint, bundled `pg_stat_statements` and `auto_explain`, and a study database owner with the privileges to create the extension, reset statistics and read the server's JSON log. The diagnostic settings apply only to the fresh SPE-owned projects. The adapter checks the container ID, image and Compose project before using its local database socket. No application code or sample query is required.
+
+`report.txt` names any suspected relation group and shows observed plan nodes and database execution milliseconds per completed HTTP operation. `diagnosis.json` contains each statement's query ID, plan shapes, calls, total execution time, output rows, shared and temporary block activity, and PostgreSQL block I/O times. The denominator includes the one successful verification request and every successful timed GET in the diagnostic window. A shared block read may be served from the OS cache. SQL text, bindings, predicates and connection settings are excluded from this report. Treat schema identifiers as application metadata and review private build and service logs before sharing them.
+
+Queries can change IDs across revisions. SPE compares the combined statement cost for the same set of schema-qualified relations in both arms and identifies a suspect only when execution time rises in both pairs. Concurrent queries and background activity can contribute. An observed scan change gives a developer a query to investigate. Confirm its causal effect with an index or query change and a fresh unprofiled study.
+
+Capture supports up to 1,000 requests, 256 distinct statements and 2 MiB of plan log per diagnostic window. Raw server logs live on an 8 MiB memory-backed mount in the owned database container. SPE checks that PostgreSQL flushed the opening and closing markers and matches each plan count to its signed `pg_stat_statements.queryid`. Incomplete captures or evicted statistics withhold a suspect. A failed replay or teardown returns a failure and preserves the primary report. Command studies retain their command measurements. The existing native CPU collector requires compatible binary identities and application receipts. [Differential CPU profiling](../benchmarks/cpu-profile/README.md)
 
 ## Configure your application
 
