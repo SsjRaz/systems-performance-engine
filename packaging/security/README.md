@@ -35,3 +35,21 @@ python3 packaging/security/verify-signed.py --artifact "$PACKAGE" --evidence "$E
 ```
 
 This checks the signer’s fingerprint and the hashes of the artifact, scan log, payload inventory, provenance and all listed build records. Reviewing, scanning or signing a candidate does not upload or publish it. A Chrome or Gatekeeper block requires investigation and publisher review. See [Google's software publisher guidance](https://support.google.com/chrome/a/answer/7579095) and [Apple's notarization guidance](https://developer.apple.com/documentation/security/notarizing-macos-software-before-distribution).
+
+## Verify the GitHub build attestation
+
+The candidate workflow attests each tested package digest and the digest of its review manifest. The latter binds the scan log, inventory, build metadata and upstream source identity. Retrieve the expected package recipe commit and Git ref from the reviewed repository and workflow run. For bottles, the recipe commit can differ from the engine commit recorded inside the formula. Use a current GitHub CLI with artifact attestation verification.
+
+```sh
+repo=SsjRaz/systems-performance-engine
+for file in "$PACKAGE" "$EVIDENCE/SHA256SUMS"
+do
+  gh attestation verify "$file" --repo "$repo" \
+    --signer-workflow "$repo/.github/workflows/compiler-free-candidates.yml" \
+    --source-ref "$REVIEWED_REF" --source-digest "$RECIPE_COMMIT" \
+    --cert-oidc-issuer https://token.actions.githubusercontent.com \
+    --predicate-type https://slsa.dev/provenance/v1 --deny-self-hosted-runners
+done
+```
+
+Use the publisher verification above to check the detached human review signature and every entry in that authenticated manifest. An attestation identifies the workflow that produced the candidate. Publication still requires a decision on the exact reviewed bytes.
