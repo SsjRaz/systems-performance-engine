@@ -57,6 +57,52 @@ def signature_target(path):
     return [path]
 
 
+def check_managed_links(path, roots, system_library):
+    commands = subprocess.check_output(["otool", "-arch", "arm64", "-l", path], text=True)
+    libraries = []
+    rpaths = []
+    for section in re.split(r"(?m)^Load command \d+$", commands):
+        match = re.search(r"(?m)^\s*cmd (LC_[A-Z_]+)$", section)
+        if not match:
+            continue
+        cmd = match[1]
+        if cmd == "LC_DYLD_ENVIRONMENT":
+            raise ValueError(f"dynamic loader environment override in {path}")
+        if cmd == "LC_RPATH" or (cmd.endswith("DYLIB") and cmd != "LC_ID_DYLIB"):
+            value = re.search(r"(?m)^\s*(?:path|name) (.+) \(offset \d+\)$", section)
+            if not value:
+                raise ValueError(f"malformed {cmd} in {path}")
+            (rpaths if cmd == "LC_RPATH" else libraries).append(value[1])
+
+    def allowed(candidate):
+        if system_library(str(candidate)):
+            return True
+        return candidate.exists() and any(candidate.resolve().is_relative_to(root) for root in roots)
+
+    def anchored(name):
+        if name.startswith("@loader_path/"):
+            return path.parent / name.removeprefix("@loader_path/")
+        # Only an executable can resolve its own @executable_path in isolation.
+        if name.startswith("@executable_path/"):
+            with path.open("rb") as binary:
+                if int.from_bytes(binary.read(16)[12:16], "little") == 2:
+                    return path.parent / name.removeprefix("@executable_path/")
+        if Path(name).is_absolute():
+            return Path(name)
+        raise ValueError(f"unresolved dynamic loader path {name} in {path}")
+
+    search = [anchored(name) for name in rpaths]
+    if not all(allowed(directory) for directory in search):
+        raise ValueError(f"rpath outside installed receipt dependencies in {path}: {search}")
+    for library in libraries:
+        if library.startswith("@rpath/"):
+            candidates = [directory / library.removeprefix("@rpath/") for directory in search]
+        else:
+            candidates = [anchored(library)]
+        if not any(allowed(candidate) for candidate in candidates):
+            raise ValueError(f"{path} loads {library} outside its installed receipt dependencies")
+
+
 def main():
     keg = Path(subprocess.check_output(["brew", "--prefix", "spe"], text=True).strip()).resolve()
     cellar = keg.parent.parent
@@ -71,7 +117,7 @@ def main():
     checked_python = False
     # Apply the same Mach-O load-command checks used by the standalone source build.
     mac_audit = Path(__file__).resolve().parents[1] / "macos/audit.py"
-    inspect_system_linkage = run_path(str(mac_audit))["inspect_system_linkage"]
+    mac_checks = run_path(str(mac_audit))
     print("path\tminimum_macos\ttested_limit\tcodesign_strict")
     for root in kegs:
         if not root.is_dir():
@@ -89,7 +135,9 @@ def main():
                 if not macho_runtime(path):
                     continue
                 if root == keg:
-                    inspect_system_linkage(path)
+                    mac_checks["inspect_system_linkage"](path)
+                else:
+                    check_managed_links(path, kegs, mac_checks["system_library"])
                 result = subprocess.check_output([vtool, "-arch", "arm64", "-show-build", path], text=True)
                 target = minimum(result)
                 subprocess.run(["/usr/bin/codesign", "--verify", "--strict", *signature_target(path)], check=True)
