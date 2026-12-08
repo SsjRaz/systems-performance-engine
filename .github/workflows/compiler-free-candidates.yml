@@ -1,0 +1,113 @@
+name: Compiler-free package candidates
+
+on:
+  workflow_call:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  linux:
+    name: Debian package / ${{ matrix.distribution }}
+    strategy:
+      fail-fast: false
+      matrix:
+        distribution: [ubuntu-24.04, debian-13]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      DISTRO: ${{ matrix.distribution }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build twice in fresh containers and compare packages
+        run: packaging/linux/build-deb.sh "$DISTRO" "$GITHUB_SHA" "$RUNNER_TEMP/candidate"
+      - name: Install on a clean distribution image and exercise the study workflow
+        run: packaging/linux/test-deb.sh "$DISTRO" "$RUNNER_TEMP/candidate"
+      - name: Review package and payload
+        run: packaging/review-on-runner.sh "$GITHUB_SHA" "$RUNNER_TEMP"/candidate/*.deb
+      - name: Retain text review evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: review-${{ matrix.distribution }}
+          if-no-files-found: ignore
+          retention-days: 14
+          path: |
+            ${{ runner.temp }}/security-review/SHA256SUMS
+            ${{ runner.temp }}/security-review/provenance.json
+            ${{ runner.temp }}/security-review/payload.json
+            ${{ runner.temp }}/security-review/clamav.log
+            ${{ runner.temp }}/security-review/material-*
+
+  bottle:
+    name: Build and pour / ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [macos-15, macos-26]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 50
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Build the candidate bottle and install it by formula name
+        run: packaging/homebrew/test-bottle.sh "$RUNNER_TEMP/candidate"
+      - name: Review bottle and payload
+        run: packaging/review-on-runner.sh f49cda0f75f326469a940d29dc647fcbfb8533d8 "$RUNNER_TEMP"/candidate/*.bottle.tar.gz
+      - name: Retain text review evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: review-bottle-${{ matrix.runner }}
+          if-no-files-found: ignore
+          retention-days: 14
+          path: |
+            ${{ runner.temp }}/security-review/SHA256SUMS
+            ${{ runner.temp }}/security-review/provenance.json
+            ${{ runner.temp }}/security-review/payload.json
+            ${{ runner.temp }}/security-review/clamav.log
+            ${{ runner.temp }}/security-review/material-*
+
+  installer:
+    name: Standalone installer / ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [macos-15, macos-26]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build the unsigned review installer
+        run: packaging/macos/build.sh "$RUNNER_TEMP/candidate"
+      - name: Exercise the installed CLI on the disposable builder
+        run: |
+          test ! -e /usr/local/bin/spe
+          sudo /usr/sbin/installer -pkg "$RUNNER_TEMP/candidate/spe-arm64.pkg" -target /
+          PATH=/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin sh packaging/tests/installed-study.sh /usr/local/bin/spe
+      - name: Review installer and expanded payload
+        run: packaging/review-on-runner.sh "$GITHUB_SHA" "$RUNNER_TEMP/candidate/spe-arm64.pkg"
+      - name: Retain text review evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: review-installer-${{ matrix.runner }}
+          if-no-files-found: ignore
+          retention-days: 14
+          path: |
+            ${{ runner.temp }}/security-review/SHA256SUMS
+            ${{ runner.temp }}/security-review/provenance.json
+            ${{ runner.temp }}/security-review/payload.json
+            ${{ runner.temp }}/security-review/clamav.log
+            ${{ runner.temp }}/security-review/material-*

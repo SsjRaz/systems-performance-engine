@@ -5,6 +5,11 @@ on:
   push:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      compiler_free_candidates:
+        description: Build and review local distribution candidates
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -14,7 +19,14 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  compiler-free-candidates:
+    if: github.event_name == 'workflow_dispatch' && inputs.compiler_free_candidates
+    uses: ./.github/workflows/compiler-free-candidates.yml
+    permissions:
+      contents: read
+
   build:
+    if: github.event_name != 'workflow_dispatch' || !inputs.compiler_free_candidates
     name: Build and test installation / ${{ matrix.target }}
     strategy:
       fail-fast: false
