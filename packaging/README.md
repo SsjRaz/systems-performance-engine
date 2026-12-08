@@ -4,7 +4,7 @@ The primary compiler-free candidate is the Apple Silicon Homebrew bottle. The si
 
 | Candidate | Intended installation after approval | What supplies the study runtime |
 | --- | --- | --- |
-| Homebrew on Apple Silicon, macOS 15 or 26 | `brew install SsjRaz/spe/spe` | Homebrew dependency bottles and the formula's isolated Python environment |
+| Homebrew on Apple Silicon, macOS 15 or 26 | `brew install SsjRaz/spe/spe` | Homebrew’s bottled Git, plus checksum-pinned CPython and PyYAML inside the SPE bottle |
 | Standalone installer on Apple Silicon, deployment target macOS 15.0 | `sudo /usr/sbin/installer -pkg ./spe-arm64.pkg -target /` after obtaining the verified, signed installer | Private Python, PyYAML and Git installed with SPE |
 | Ubuntu 24.04 or Debian 13, amd64 | `sudo apt install ./<reviewed-package>.deb` using the package for that distribution | APT installs the declared system libraries, Git, Python and PyYAML |
 
