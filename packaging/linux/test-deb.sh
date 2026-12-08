@@ -11,6 +11,8 @@ image=$(base_image "$1")
 out=$(realpath "$2")
 (cd "$out" && sha256sum --strict -c SHA256SUMS)
 grep -Fx "base=$image" "$out/build-inputs.txt"
+packages=("$out"/*.deb)
+[[ ${#packages[@]} == 1 && -f ${packages[0]} ]]
 kit=$(mktemp -d)
 trap 'rm -rf "$kit"' EXIT
 # Docker can map the host account to root. The study runs as nobody.
@@ -18,6 +20,6 @@ install -m 0644 "$root/packaging/tests/installed-study.sh" "$root/packaging/test
     "$root/tests/preview_install.py" "$kit/"
 chmod 0755 "$kit"
 docker run --rm --platform linux/amd64 \
-    --mount "type=bind,src=$out,dst=/candidate,readonly" \
+    --mount "type=bind,src=${packages[0]},dst=/candidate.deb,readonly" \
     --mount "type=bind,src=$kit,dst=/checks,readonly" \
-    "$image" sh -ec 'set -- /candidate/*.deb; test "$#" = 1; exec sh /checks/clean-deb.sh "$1"'
+    "$image" sh /checks/clean-deb.sh /candidate.deb
