@@ -71,6 +71,8 @@ jobs:
       - name: Pour the reviewed bottle by formula name and run the installed study
         run: |
           packaging/homebrew/pour-bottle.sh "$RUNNER_TEMP/candidate"
+          "$(brew --prefix spe)/libexec/venv/bin/python3.13" -I packaging/homebrew/check-runtime-targets.py > "$RUNNER_TEMP/runtime-targets.tsv"
+          cat "$RUNNER_TEMP/runtime-targets.tsv"
           brew linkage --test SsjRaz/spe/spe
           brew test SsjRaz/spe/spe
       - name: Retain text review evidence
@@ -122,3 +124,75 @@ jobs:
             ${{ runner.temp }}/security-review/payload.json
             ${{ runner.temp }}/security-review/clamav.log
             ${{ runner.temp }}/security-review/material-*
+
+  attest:
+    name: Attest reviewed digests
+    needs: [linux, bottle, installer]
+    if: >-
+      always() && !cancelled() && !contains(needs.*.result, 'failure') &&
+      github.event_name == 'workflow_dispatch' && github.repository == 'SsjRaz/systems-performance-engine' &&
+      (github.ref == 'refs/heads/packaging/compiler-free-preview' || github.ref_protected)
+    runs-on: ubuntu-24.04
+    permissions:
+      actions: read
+      contents: read
+      attestations: write
+      id-token: write
+    steps:
+      # The signing job receives only the current run's text records. It never
+      # checks out or executes project code, package payloads, or build tools.
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          pattern: review-*
+          path: records
+      - name: Bind the tested package bytes and review manifests
+        env:
+          SELECTION: ${{ inputs.packages }}
+        run: |
+          python3 - <<'PY'
+          import hashlib
+          import json
+          import os
+          import re
+          from pathlib import Path
+
+          groups = {
+              "bottles": ["bottle-macos-15", "bottle-macos-26"],
+              "installer": ["installer-macos-15", "installer-macos-26"],
+              "linux": ["ubuntu-24.04", "debian-13"],
+          }
+          selected = os.environ["SELECTION"]
+          targets = sum(groups.values(), []) if selected == "all-candidates" else groups[selected]
+          subjects = []
+          for target in targets:
+              record = Path("records") / ("review-" + target)
+              provenance = json.loads((record / "provenance.json").read_bytes())
+              manifest = (record / "SHA256SUMS").read_bytes()
+              subject = provenance["subject"]
+              name, digest = subject["name"], subject["sha256"]
+              assert re.fullmatch(r"[a-zA-Z0-9_+.~@-]+", name)
+              assert re.fullmatch(r"[0-9a-f]{64}", digest)
+              assert provenance["github"]["GITHUB_RUN_ID"] == os.environ["GITHUB_RUN_ID"]
+              assert provenance["recipe"]["commit"] == os.environ["GITHUB_SHA"]
+              assert manifest.decode().splitlines()[0] == f"{digest}  {name}"
+              subjects.append(f"{digest}  {target}/{name}")
+              subjects.append(f"{hashlib.sha256(manifest).hexdigest()}  {target}/SHA256SUMS")
+          Path("subjects.sha256").write_text("\n".join(subjects) + "\n")
+          PY
+      - name: Sign SLSA provenance with GitHub's workflow identity
+        id: provenance
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-checksums: subjects.sha256
+          push-to-registry: false
+          create-storage-record: false
+      - name: Verify the signed bundle for every review manifest
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BUNDLE: ${{ steps.provenance.outputs.bundle-path }}
+        run: |
+          for manifest in records/review-*/SHA256SUMS; do
+            gh attestation verify "$manifest" --bundle "$BUNDLE" --repo "$GITHUB_REPOSITORY" \
+              --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/compiler-free-candidates.yml" \
+              --source-digest "$GITHUB_SHA" --deny-self-hosted-runners
+          done

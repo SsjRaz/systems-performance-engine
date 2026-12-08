@@ -27,6 +27,9 @@ jobs:
       packages: ${{ inputs.packages }}
     permissions:
       contents: read
+      actions: read
+      id-token: write
+      attestations: write
 
   build:
     if: github.event_name != 'workflow_dispatch' || inputs.packages == 'preview'
