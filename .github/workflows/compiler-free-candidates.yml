@@ -6,6 +6,9 @@ on:
       packages:
         required: true
         type: string
+      tahoe_bottle_latest:
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -57,9 +60,17 @@ jobs:
       fail-fast: false
       matrix:
         runner: [macos-15, macos-26]
-    runs-on: ${{ matrix.runner }}
+    runs-on: ${{ matrix.runner == 'macos-26' && inputs.tahoe_bottle_latest && 'macos-latest' || matrix.runner }}
     timeout-minutes: 50
     steps:
+      - name: Verify bottle target architecture and macOS version
+        env:
+          TARGET: ${{ matrix.runner }}
+        run: |
+          version=$(sw_vers -productVersion)
+          arch=$(uname -m)
+          echo "Building for $TARGET on macOS $version ($arch)"
+          [[ $arch == arm64 && macos-${version%%.*} == "$TARGET" ]]
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
