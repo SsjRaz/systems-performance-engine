@@ -28,14 +28,17 @@
    resource "PyYAML" do
      url "https://files.pythonhosted.org/packages/05/8e/961c0007c59b8dd7729d542c61a4d537767a59645b82a0b521206e1e25c2/pyyaml-6.0.3.tar.gz"
      sha256 "d76623373421df22fb4cf8817020cbb7ef15c725b9d5e45f17e189bfc384190f"
-@@ -28,22 +33,62 @@
+@@ -28,22 +33,66 @@
      inreplace "src/build_info.hpp.in", "@SPE_REVISION@", revision
 
      # Use one interpreter for isolated Python (-I) and its pure-Python YAML parser.
 -    python = formula_opt_bin("python@3.13")/"python3.13"
 +    ENV["SOURCE_DATE_EPOCH"] = "1796704704" # Commit timestamp of the pinned SPE source.
 +    runtime = libexec/"cpython"
-+    resource("CPython").stage do
++    # CPython records this actual build directory in its installed sysconfig.
++    python_build = prefix/".cpython-build"
++    resource("CPython").stage python_build
++    cd python_build do
 +      # Use a private non-framework interpreter to avoid mutable framework resource seals.
 +      ENV["MACOSX_DEPLOYMENT_TARGET"] = "#{MacOS.version.major}.0"
 +      # SPE uses gzip/zlib and Git worktrees. Disable optional database and XZ
@@ -52,6 +55,7 @@
 +      (doc/"CPython/HACL").write File.read("Modules/_hacl/Hacl_Hash_SHA2.c").split("*/", 2).first + "*/\n"
 +      (doc/"CPython/libmpdec").write File.read("Modules/_decimal/libmpdec/mpdecimal.h").split("*/", 2).first + "*/\n"
 +    end
++    rm_r python_build
 +    # Keep runtime libraries and the one interpreter used by SPE.
 +    (runtime/"bin").children.reject { |path| path.basename.to_s == "python3.13" }.each(&:unlink)
 +    rm_r runtime/"lib/pkgconfig" if (runtime/"lib/pkgconfig").exist?
@@ -93,7 +97,7 @@
      EOS
      doc.install "third_party/nlohmann/LICENSE.MIT"
    end
-@@ -51,7 +96,7 @@
+@@ -51,7 +100,7 @@
    test do
      assert_match "Systems Performance Engine 0.6.0", shell_output("#{bin}/spe --version")
      cp_r (pkgshare/"git-study").children, testpath

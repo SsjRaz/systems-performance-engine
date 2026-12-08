@@ -34,6 +34,7 @@ brew install --build-bottle "$formula"
 source_archive=$(brew --cache --build-from-source "$formula")
 [[ $(shasum -a 256 "$source_archive" | cut -d ' ' -f 1) == "$source_sha256" ]]
 keg=$(brew --prefix "$formula")
+"$keg/libexec/venv/bin/python3.13" -IB "$here/check-python-layout.py" "$keg" > "$out/python-sysconfig.json"
 file -Lb "$keg/bin/spe" | grep -Fx 'Mach-O 64-bit executable arm64'
 xcrun vtool -show-build "$keg/bin/spe" | awk -v major="$major" '$1 == "minos" && ($2 == major || $2 == major ".0" || $2 == major ".0.0") {found=1} END {exit !found}'
 otool -L "$keg/bin/spe" | awk 'NR > 1 && $1 !~ /^\/(usr\/lib|System\/Library)\// {print; bad=1} END {exit bad}'

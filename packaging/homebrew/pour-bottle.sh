@@ -34,6 +34,7 @@ brew install SsjRaz/spe/spe
 keg=$(brew --prefix "$formula")
 /usr/bin/codesign --verify --strict "$keg/bin/spe"
 python="$keg/libexec/venv/bin/python3.13"
+"$python" -IB "$here/check-python-layout.py" "$keg" > /dev/null
 "$python" -I - "$keg" "$prefix/Cellar" <<'PY'
 import json, os, shlex, shutil, sys
 from pathlib import Path
