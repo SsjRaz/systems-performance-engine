@@ -1,6 +1,6 @@
 # Chrome download incident
 
-**Disposition as of December 8, 2026: open.** The reporter saw “This file is dangerous.” when Chrome blocked `spe-macos-arm64.zip`. Keep that download and its executable on hold. Google’s detection reason and a publisher-review decision are both missing.
+**Open as of December 8, 2026.** The reporter saw “This file is dangerous” when Chrome blocked `spe-macos-arm64.zip`. Keep that download and its executable on hold. Google’s detection reason and a publisher-review decision are both missing.
 
 ## What the evidence identifies
 
