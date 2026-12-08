@@ -381,7 +381,7 @@ def git(cwd, *args):
     with tempfile.TemporaryFile() as output:
         code = run(
             [
-                "git",
+                onboarding.GIT_EXECUTABLE,
                 "-c",
                 "core.hooksPath=" + os.devnull,
                 "-c",

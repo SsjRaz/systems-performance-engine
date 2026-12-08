@@ -12,6 +12,8 @@ import zipfile
 from study_compose import checked_path, disposable_model, source_model_args
 
 
+# The embedded study driver sets this to the runtime selected at build time.
+GIT_EXECUTABLE = "git"
 BUILDS = {"pom.xml": "maven", "build.gradle": "gradle", "build.gradle.kts": "gradle"}
 COMPOSE = re.compile(r"(?:docker-)?compose(?:[.-][\w.-]+)?\.ya?ml$")
 LITERAL = re.compile(r"/[A-Za-z0-9_./{}-]*$")
@@ -536,7 +538,7 @@ def executable(name, directory, built=False):
 
 
 def doctor(root, cfg):
-    executable("git", root)
+    executable(GIT_EXECUTABLE, root)
     if "compose" in cfg:
         settings = cfg["compose"]
         executable("docker", root)

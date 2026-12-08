@@ -5,16 +5,39 @@ on:
   push:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      packages:
+        description: Installation checks to run
+        type: choice
+        options: [preview, all-candidates, bottles, installer, linux]
+        default: preview
+      tahoe_bottle_latest:
+        description: Use macos-latest for the Tahoe bottle
+        type: boolean
+        default: false
 
 permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: ${{ github.workflow }}-${{ github.ref }}-${{ inputs.packages }}
   cancel-in-progress: true
 
 jobs:
+  compiler-free-candidates:
+    if: github.event_name == 'workflow_dispatch' && inputs.packages != 'preview'
+    uses: ./.github/workflows/compiler-free-candidates.yml
+    with:
+      packages: ${{ inputs.packages }}
+      tahoe_bottle_latest: ${{ inputs.tahoe_bottle_latest }}
+    permissions:
+      contents: read
+      actions: read
+      id-token: write
+      attestations: write
+
   build:
+    if: github.event_name != 'workflow_dispatch' || inputs.packages == 'preview'
     name: Build and test installation / ${{ matrix.target }}
     strategy:
       fail-fast: false

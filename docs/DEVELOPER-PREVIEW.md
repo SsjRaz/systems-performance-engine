@@ -14,6 +14,8 @@ brew test SsjRaz/spe/spe
 
 Homebrew verifies the source archive, compiles SPE on your Mac and installs a private Python environment for project discovery. The exact source commit and tree are in `$(brew --prefix spe)/share/spe/BUILD-INFO`. To upgrade, run `brew update` followed by `brew upgrade --build-from-source SsjRaz/spe/spe`. To remove every installed SPE version, run `brew uninstall --force SsjRaz/spe/spe`. You can also remove the tap with `brew untap SsjRaz/spe`. Your study results stay in the directory you chose. [Formula and Git/CMake fallback](https://github.com/SsjRaz/homebrew-spe)
 
+If Homebrew requests newer Command Line Tools, the published preview requires them for its source build. Compiler-free bottles, a standalone macOS installer and native Linux packages are undergoing review. [Candidate scope and installation tests](../packaging/README.md)
+
 ## Build from source on Ubuntu 24.04
 
 ```sh

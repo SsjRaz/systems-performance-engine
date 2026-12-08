@@ -1,6 +1,8 @@
 #pragma once
 
 namespace spe {
+inline constexpr char study_python[] = R"spe(@SPE_PYTHON_EXECUTABLE@)spe";
+inline constexpr char study_git[] = R"spe(@SPE_GIT_EXECUTABLE@)spe";
 inline constexpr char study_samples[] = R"spe_py(@SPE_STUDY_SAMPLES@)spe_py";
 inline constexpr char study_cpu[] = R"spe_py(@SPE_STUDY_CPU@)spe_py";
 inline constexpr char study_diagnosis[] = R"spe_py(@SPE_STUDY_DIAGNOSIS@)spe_py";
@@ -13,5 +15,6 @@ for _name in ("study_compose", "study_command", "onboarding", "study_diagnosis",
     _module = types.ModuleType(_name)
     sys.modules[_name] = _module
     exec(compile(sys.argv.pop(1), _name + ".py", "exec"), _module.__dict__)
+sys.modules["onboarding"].GIT_EXECUTABLE = sys.argv.pop(1)
 @SPE_STUDY_SCRIPT@)spe_py";
 }
