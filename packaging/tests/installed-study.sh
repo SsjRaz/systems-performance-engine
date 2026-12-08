@@ -27,9 +27,8 @@ suite=$checks/../../tests/preview_install.py
 if [ ! -f "$suite" ]; then suite=$checks/preview_install.py; fi  # Copied clean-VM test kit.
 set -- "$python" -I "$suite" "$data" --spe "$spe" --git "$git" --two-revisions
 if [ "${SPE_TEST_SHIMS:-0}" = 1 ]; then
-    # Hosted standalone smoke only: detect any subprocess which silently used
-    # the developer image's Git or Python, even if a later fallback succeeds.
-    test "$spe" = /usr/local/bin/spe
+    # Detect PATH fallbacks during Mac package studies, including silent retries.
+    test "$(uname -s)" = Darwin
     shadow=$(mktemp -d)
     trap 'rm -rf "$shadow"' EXIT
     for name in git python3; do
@@ -41,7 +40,7 @@ CHECK
         chmod 0755 "$shadow/$name"
     done
     status=0
-    PATH="$shadow:$PATH" "$@" || status=$?
+    PATH="$shadow:/usr/bin:/bin:/usr/sbin:/sbin" "$@" || status=$?
     if [ -f "$shadow/attempts" ]; then
         echo "The package invoked a developer-image tool through PATH:" >&2
         cat "$shadow/attempts" >&2
