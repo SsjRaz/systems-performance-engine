@@ -65,6 +65,8 @@ make -C git-2.56.1 -j"$jobs" prefix="$prefix" CC=clang NO_RUST=1 NO_HOMEBREW=1 N
     NO_GETTEXT=1 NO_TCLTK=1 NO_PERL=1 NO_CURL=1 NO_EXPAT=1 NO_OPENSSL=1 git
 install -m 0755 git-2.56.1/git "$runtime/bin/"
 mkdir -p "$runtime/share/git-core/templates" "$runtime/libexec/git-core"
+# Git prepends its own exec directory when invoking nested worktree/reset commands.
+ln -s ../../bin/git "$runtime/libexec/git-core/git"
 ln -s ../../bin/git "$runtime/libexec/git-core/git-upload-pack"
 test "$("$runtime/bin/git" --version)" = 'git version 2.56.1'
 cp git-2.56.1/COPYING "$licenses/Git"
