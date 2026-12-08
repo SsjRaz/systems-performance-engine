@@ -1,0 +1,46 @@
+--- a/Formula/spe.rb
++++ b/Formula/spe.rb
+@@ -5,13 +5,14 @@
+   version "0.6.0-preview.1"
+   sha256 "d495c61e40c1318e1f8c7206a0070807771106a9a36ba3061c41e55e6e047abd"
+   license "Apache-2.0"
++  revision 1
+ 
+   depends_on "cmake" => :build
+   depends_on arch: :arm64
+   depends_on :macos
++  depends_on "git"
+   depends_on "python@3.13"
+   uses_from_macos "curl"
+-  uses_from_macos "git"
+ 
+   on_macos do
+     depends_on macos: :sequoia
+@@ -36,9 +37,17 @@
+     end
+     inreplace "src/main.cpp", 'command{"python3",', "command{\"#{libexec}/venv/bin/python3.13\","
+ 
+-    system "cmake", "-S", ".", "-B", "build", *std_cmake_args, "-DCURL_NO_CURL_CMAKE=ON"
++    # Apple ships a Git launcher on machines without the developer tools.
++    git = formula_opt_bin("git")/"git"
++    inreplace "scripts/study.py", '                "git",', %(                "#{git}",)
++    inreplace "scripts/onboarding.py", 'executable("git", root)', %(executable("#{git}", root))
++
++    system "cmake", "-S", ".", "-B", "build", *std_cmake_args, "-DCURL_NO_CURL_CMAKE=ON",
++           "-DCMAKE_OSX_DEPLOYMENT_TARGET=#{MacOS.version.major}.0"
+     system "cmake", "--build", "build", "--target", "spe"
+     bin.install "build/spe"
++    # The bundled example is runnable even when /usr/bin/python3 is an Apple shim.
++    inreplace "examples/git-study/spe.json", '"python3"', %("#{opt_libexec}/venv/bin/python3.13")
+     pkgshare.install "examples/git-study", "benchmarks/evidence/automated-diagnosis-linux.tar.gz"
+     (pkgshare/"BUILD-INFO").write <<~EOS
+       version=#{version.to_s.split("-").first}
+@@ -51,7 +60,7 @@
+   test do
+     assert_match "Systems Performance Engine 0.6.0", shell_output("#{bin}/spe --version")
+     cp_r (pkgshare/"git-study").children, testpath
+-    system "git", "init", "-q"
++    system formula_opt_bin("git")/"git", "init", "-q"
+     system bin/"spe", "doctor"
+   end
+ end
