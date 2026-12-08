@@ -6,10 +6,10 @@ Run the test kit for the same revision as the packaging recipe. Use a fresh imag
 
 Use a disposable Apple Silicon Mac or macOS VM on an Apple host. For early Tahoe, restore a pristine **26.0.1** guest and record its restore image identity and build. A current runner labeled `macos-26` can be on a different patch. Repeat on the lowest macOS 15 patch intended for support. Keep Gatekeeper enabled and preserve downloaded file quarantine. Transfer the scripts as regular files. The standalone test kit consists of `clean-macos.sh`, `installed-study.sh`, and the repository's `tests/preview_install.py` in the same directory.
 
-Log in as an ordinary admin user. Supply the absolute path to the signed, notarized candidate and an independently reviewed SHA-256. The guest verifies the OS, architecture, clean state, developer-tools receipts, Gatekeeper assessment and installer digest, installs with the system installer, then runs the study as the logged-in user.
+Log in as an ordinary admin user. Supply the absolute path to the signed, notarized candidate downloaded through the normal quarantine-preserving path, an independently reviewed SHA-256, and the expected ten-character Apple Developer Team ID from the release reviewer. The guest checks the original quarantine metadata, the installer certificate's Team ID, and the installed native executable signatures. The guest verifies the OS, architecture, clean state, developer-tools receipts, Gatekeeper assessment and installer digest, installs with the system installer, then runs the study as the logged-in user.
 
 ```sh
-sh clean-macos.sh 26.0.1 pkg /path/to/spe-arm64.pkg "$REVIEWED_SHA256"
+sh clean-macos.sh 26.0.1 pkg /path/to/spe-arm64.pkg "$REVIEWED_SHA256" "$EXPECTED_TEAM_ID"
 ```
 
 For a bottle test, start from a separate clean snapshot with supported Apple Silicon Homebrew in its default prefix, working Git for Homebrew itself, and no developer tools. Supply the checked-out packaging and test scripts in repository layout, together with the checksum-verified bottle review directory. The pour helper verifies the installed bottle receipt and runs the same study.

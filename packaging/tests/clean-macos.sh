@@ -1,8 +1,9 @@
 #!/bin/sh
 # Run inside a fresh Apple Silicon guest, logged in as an ordinary admin user.
 set -eu
+export LC_ALL=C
 usage() {
-    echo "usage: $0 EXACT_OS_VERSION pkg /absolute/candidate.pkg EXPECTED_SHA256" >&2
+    echo "usage: $0 EXACT_OS_VERSION pkg /absolute/candidate.pkg EXPECTED_SHA256 EXPECTED_TEAM_ID" >&2
     echo "       $0 EXACT_OS_VERSION bottle /absolute/verified-bottle-directory" >&2
     exit 2
 }
@@ -10,7 +11,7 @@ usage() {
 version=$1
 kind=$2
 artifact=$3
-case "$kind:$#" in pkg:4|bottle:3) ;; *) usage ;; esac
+case "$kind:$#" in pkg:5|bottle:3) ;; *) usage ;; esac
 case "$artifact" in /*) ;; *) usage ;; esac
 case "$version" in 15.*|26.*) ;; *) usage ;; esac
 test "$(id -u)" != 0
@@ -55,13 +56,35 @@ if [ "$kind" = pkg ]; then
         path=$(command -v "$tool" || true)
         case "$path" in ''|/usr/bin/*) ;; *) echo "Found supplemental $tool at $path" >&2; exit 1 ;; esac
     done
+    team=$5
+    case "$team" in ''|*[!A-Z0-9]*) usage ;; esac
+    test "${#team}" = 10
+    test -f "$artifact"
+    test ! -L "$artifact"
+    # Read the original download quarantine metadata. Never synthesize or change it.
+    quarantine=$(/usr/bin/xattr -p com.apple.quarantine "$artifact")
+    test -n "$quarantine"
     digest=$(shasum -a 256 "$artifact")
     test "${digest%% *}" = "$4"
-    pkgutil --check-signature "$artifact"
+    signature=$(pkgutil --check-signature "$artifact")
+    printf '%s\n' "$signature"
+    # Match the leaf certificate and its entire Team ID, independently of the package name.
+    printf '%s\n' "$signature" | awk -v team="$team" '
+        $1 == "1." && $2 == "Developer" && $3 == "ID" && $4 == "Installer:" {
+            matched = ($NF == "(" team ")")
+        }
+        END { exit !matched }
+    '
     spctl --assess --type install --verbose=4 "$artifact"
     sudo /usr/sbin/installer -pkg "$artifact" -target /
     pkgutil --pkg-info com.github.ssjraz.spe
     test "$(command -v spe)" = /usr/local/bin/spe
+    for binary in spe git python3.13; do
+        native=/usr/local/libexec/spe/bin/$binary
+        /usr/bin/codesign --verify --strict "$native"
+        metadata=$(/usr/bin/codesign --display --verbose=4 "$native" 2>&1)
+        printf '%s\n' "$metadata" | grep -Fx "TeamIdentifier=$team"
+    done
     sh "$checks/installed-study.sh" /usr/local/bin/spe
 else
     test "$(brew --prefix)" = /opt/homebrew
