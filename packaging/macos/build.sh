@@ -57,7 +57,11 @@ find "$stdlib" -type d -name __pycache__ -prune -exec rm -rf {} +
 mkdir -p "$stdlib/site-packages"
 cp -R pyyaml-6.0.3/lib/yaml "$stdlib/site-packages/"
 "$runtime/bin/python3.13" -I -B -c 'import hashlib, http.server, json, socket, subprocess, yaml, zipapp, zlib; assert yaml.__version__ == "6.0.3" and not yaml.__with_libyaml__'
-cp cpython-3.13.18/LICENSE "$licenses/CPython"
+mkdir -p "$licenses/CPython"
+cp cpython-3.13.18/LICENSE cpython-3.13.18/Doc/license.rst "$licenses/CPython/"
+cp cpython-3.13.18/Modules/expat/COPYING "$licenses/CPython/expat"
+sed -n '1,/^ \*\//p' cpython-3.13.18/Modules/_hacl/Hacl_Hash_SHA2.c > "$licenses/CPython/HACL"
+sed -n '1,/^ \*\//p' cpython-3.13.18/Modules/_decimal/libmpdec/mpdecimal.h > "$licenses/CPython/libmpdec"
 cp pyyaml-6.0.3/LICENSE "$licenses/PyYAML"
 
 # SPE uses local clones/worktrees. Keep Git private; application commands keep their original PATH.
