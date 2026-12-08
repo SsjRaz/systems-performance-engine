@@ -101,7 +101,7 @@ jobs:
         run: |
           test ! -e /usr/local/bin/spe
           sudo /usr/sbin/installer -pkg "$RUNNER_TEMP/candidate/spe-arm64.pkg" -target /
-          PATH=/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin sh packaging/tests/installed-study.sh /usr/local/bin/spe
+          SPE_TEST_SHIMS=1 PATH=/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin sh packaging/tests/installed-study.sh /usr/local/bin/spe
       - name: Review installer and expanded payload
         run: packaging/review-on-runner.sh "$GITHUB_SHA" "$RUNNER_TEMP/candidate/spe-arm64.pkg"
       - name: Retain text review evidence
