@@ -1,127 +1,78 @@
 # Systems Performance Engine
 
-Systems Performance Engine (SPE) is a C++20 command-line tool for running concurrent HTTP and HTTPS workloads and comparing backend service performance.
+Systems Performance Engine (SPE) is a C++20 command-line tool for investigating performance changes between two Git revisions. It can drive an HTTP service or time a batch command, verify that both revisions return the expected result, and report how much the measurements vary across fresh processes. For supported services, it can follow a regression into a PostgreSQL query plan or a native CPU profile.
 
-## Install the source developer preview
+**Project status.** Active development is paused. The current source preview is [v0.6.0-preview.1](https://github.com/SsjRaz/systems-performance-engine/releases/tag/v0.6.0-preview.1).
 
-On Apple Silicon with macOS 15 or later, Homebrew and Apple Command Line Tools, build SPE locally with one command.
+[Case studies](#measured-case-studies) · [Architecture](#how-spe-works) · [Install from source](#install-from-source) · [Replay a study](#replay-a-study)
+
+## Measured case studies
+
+### Why did a Meilisearch query take twice as long?
+
+A federated search sent a 1,000-value filter to two indexes of 100,000 products each. Meilisearch v1.41.0 and v1.42.0 returned the same 20 hits in the same order. On an AMD EPYC host, latency rose from **3.26 ms to 7.37 ms**, measured as the median of eight fresh processes’ mean request latencies per release. [Workload and release measurements](benchmarks/oss/MEILI-PROFILE.md#published-releases)
+
+![Meilisearch query latency on AMD EPYC. The release comparison measured 3.26 and 7.37 ms. In a separate v1.42.0 source-build comparison, stock measured 6.58 ms and the patch measured 3.90 ms.](docs/images/meilisearch-query-latency.png)
+
+CPU samples pointed to the filter parser copying the same input text for individual values. A patch let those values share one copy. Across twelve pairs of stock and patched processes per configuration, mean request latency fell by a median of **42.1% on AMD** with reduced features and **28.5% on Intel Xeon** with default features. Both patched builds still trailed v1.41.0. Meilisearch independently shipped a broader fix in v1.56.1. [Two-host results](benchmarks/oss/meili-readiness/README.md#primary-timing) · [Reproduction protocol and evidence replay](benchmarks/oss/meili-readiness/REPRODUCE.md) · [Upstream fix](https://github.com/meilisearch/meilisearch/pull/6695)
+
+### Database and batch workloads
+
+| Study | Observation | Reproduce or inspect |
+| --- | --- | --- |
+| Spring Boot and PostgreSQL | A customer lookup over 240,000 identical orders rose from **2.50 ms to 13.21 ms** (median of six instance means per revision). Separate diagnostic runs showed the indexed lookup became a parallel sequential scan. The unchanged-revision control was inconclusive. | [Query plans and timing interval](docs/reports/postgresql-order-lookup.md) · [Replay below](#replay-a-study) |
+| C++ batch lookup | Across six pairs on one Linux VM, median elapsed time for 60,000 lookups was **6.17 ms with binary search** and **200.81 ms with a linear scan**. Every run returned the same count and checksum. | [Fixture and reproduction commands](docs/STUDY.md#compare-a-command-workload) · [Recorded observations](benchmarks/evidence/command-lookup.tar.gz) |
+
+### How often did SPE flag a known change?
+
+On one Linux loopback fixture, SPE flagged an injected 3 ms delay in **8 of 8 campaigns** and raised a regression alarm in **0 of 8 unchanged campaigns**. Each campaign used eight fresh process pairs and a predeclared 10% threshold. With only eight unchanged campaigns, even zero alarms leaves a one-sided 95% upper bound of 31.2% on the false-alarm rate under the independence assumption. [Held-out controls and uncertainty bounds](benchmarks/oss/DETECTOR-RESULTS.md#held-out-controls) · [Independent k6 comparison on Spring Petclinic](docs/VALIDATION.md#executed-local-timing-observations)
+
+## How SPE works
+
+1. **Set up the comparison.** The Python study driver resolves the two commits, builds each distinct revision in its own Git worktree and starts fresh processes in balanced baseline/candidate order. For a service, it checks a response digest or expected JSON fields before timing. For a batch command, it freezes stdin and verifies the output digest on every invocation. [Study driver](scripts/study.py) · [Workload configuration](docs/STUDY.md)
+2. **Measure work at the client.** A single C++ event loop drives concurrent HTTP/1.1 transfers through libcurl. Closed-loop runs refill slots as requests finish. Fixed-rate runs schedule arrivals independently and count missed arrivals under load. Versioned JSON records successes, failures, throughput and nearest-rank p50, p95 and p99 latency. [Event loop and measurement boundaries](docs/ARCHITECTURE.md) · [HTTP and HTTPS options](docs/USAGE.md)
+3. **Decide what the evidence supports.** `spe compare` summarizes compatible saved HTTP runs. For a paired study, `spe analyze` replays the median change and its uncertainty interval from the manifest. A directional verdict requires the entire interval to clear the declared meaningful-change threshold. Separate diagnostic runs can examine PostgreSQL 16 plans or rank sampled functions in a supported Linux x86-64 executable with symbols. [Paired analysis](docs/REGRESSION.md) · [CPU attribution and revert experiment](benchmarks/cpu-profile/README.md)
+
+## Install from source
+
+**Apple Silicon macOS.** The Homebrew formula builds SPE locally. It requires macOS 15 or later, Homebrew and Apple Command Line Tools, and was tested on macOS 15 and 26. Homebrew supplies CMake and a private Python environment for project discovery. [Public formula](https://github.com/SsjRaz/homebrew-spe)
 
 ```sh
 brew install --build-from-source SsjRaz/spe/spe
+spe --version
 ```
 
-Run `spe --version` to check the installation. To remove all installed versions, run `brew uninstall --force SsjRaz/spe/spe`. [Ubuntu source build, upgrades and diagnostic replay](docs/DEVELOPER-PREVIEW.md) · [Homebrew formula](https://github.com/SsjRaz/homebrew-spe)
-
-### Compare two revisions
-
-This quick start uses two commits of Spring’s Actuator guide. Have JDK 17 or 21 on PATH, allow the first Maven build to download dependencies, and leave loopback port 9001 available.
+**Ubuntu 24.04.** Release and ASan/UBSan tests have run on x86-64 and on arm64 in Docker. To build the tagged source and use the CLI in the current shell, run the following commands.
 
 ```sh
-git clone https://github.com/spring-guides/gs-actuator-service.git
-cd gs-actuator-service
-git switch --detach dc25d4ce448c0c9088b77fb04757f705b6486fe0
-spe init --project complete --endpoint /hello-world --ready /hello-world \
-  --expect-fields '{"/content":"Hello, Stranger!"}'
-cat spe.json
-spe doctor
-spe study --baseline ed0da4578d4c542bbce29b3ad00193067d997d47 \
-  --candidate HEAD --diagnose --output study-results
-cat study-results/report.txt
+sudo apt-get update
+sudo apt-get install --no-install-recommends git cmake make g++-13 libcurl4-openssl-dev libssl-dev python3 python3-yaml
+git clone --branch v0.6.0-preview.1 --depth 1 https://github.com/SsjRaz/systems-performance-engine.git
+cd systems-performance-engine
+cmake -S . -B build/release -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_COMPILER=g++-13 -DBUILD_TESTING=OFF
+cmake --build build/release --target spe --parallel 2
+export PATH="$PWD/build/release:$PATH"
+spe --version
 ```
 
-Review the generated commands before running a study. SPE builds and launches each trusted revision, verifies the response and reports the paired performance change. An inconclusive result means the measurements could not resolve a meaningful change. [Example PostgreSQL diagnostic report](docs/reports/postgresql-order-lookup.md)
+A source build needs a C++20 compiler, CMake 3.24+, a build tool and libcurl 7.85+ with asynchronous DNS. HTTPS uses a TLS-enabled libcurl. Linux also needs OpenSSL Crypto development files. Windows is unsupported. Git revision studies use Git and Python 3.10+. The application under test determines its own prerequisites. For example, the Spring guide needs JDK 17 or 21, and the Compose study needs Docker with Compose v2. [Build requirements](docs/USAGE.md) · [Supported workflows, upgrades and removal](docs/DEVELOPER-PREVIEW.md)
 
-### Supported workflows and limits
+## Replay a study
 
-| Study | Preview support |
-| --- | --- |
-| Local HTTP | A foreground service with a read-only GET and a verifiable response. Automatic discovery covers conventional Spring Boot Maven and Gradle projects. |
-| Docker Compose | One application and one PostgreSQL service with disposable volumes and verified seed data. Query-plan diagnosis supports PostgreSQL 16. |
-| Native CPU | Function-level sampling requires a supported Linux x86-64 executable with symbols. JVM method profiling is unavailable. |
-| Batch command | A foreground command with frozen input and verified output. The report covers elapsed time, CPU time or throughput. |
-
-Live workloads execute with your permissions. Use trusted repositories and inputs. [Configuration and platform requirements](docs/DEVELOPER-PREVIEW.md#supported-workflows)
-
-## Why one Meilisearch query took twice as long after an upgrade
-
-On an AMD EPYC host, a federated search took **3.26 ms on Meilisearch v1.41.0** and **7.37 ms on v1.42.0**. SPE replayed `POST /multi-search` with the filter `articleNumber IN ['1', '2', …, '1000']` across two catalogs of 100,000 products each. Both releases returned the same 20 hits in the same order. [Query body](https://github.com/SsjRaz/systems-performance-engine/blob/d51983436d0dc6865a1e6b00eaea75e77f9a5dfd/benchmarks/oss/meilisearch_bench.py#L47-L54)
-
-![Median of run means on AMD EPYC. Published releases took 3.26 ms on v1.41.0 and 7.37 ms on v1.42.0. In a separate v1.42.0 source-build comparison, stock took 6.58 ms and the shared-filter-text build took 3.90 ms.](docs/images/meilisearch-query-latency.png)
-
-CPU profiles pointed to the v1.42.0 filter parser, which copied the full filter text for individual list values. We changed those values to share one copy. Across paired runs, mean latency fell by a median of **42.1% on AMD** with reduced features and **28.5% on Intel** with default features. The patched build still trailed v1.41.0. [Release timings and patch](https://github.com/SsjRaz/systems-performance-engine/blob/1bedb7ebd173666aeb87a2b24e799d9817e16fcc/benchmarks/oss/MEILI-PROFILE.md#published-releases) · [Two-host study](https://github.com/SsjRaz/systems-performance-engine/blob/36486826e515c4ee86cc1e1ed99b42873e46e224/benchmarks/oss/meili-readiness/README.md#primary-timing)
-
-Meilisearch independently shipped a broader fix for long filters in v1.56.1, written by `@dureuill`. [Upstream fix](https://github.com/meilisearch/meilisearch/pull/6695) · [Release notes](https://github.com/meilisearch/meilisearch/releases/tag/v1.56.1)
-
-## Aim
-
-Help backend developers understand how code changes affect service performance before those changes reach production. For example, after changing a database query, run the same endpoint workload against both versions and compare throughput, tail latency, and failures. Repeating the workload against unchanged code gives those differences context.
-
-## Current capabilities
-
-**Early development.** The native runner supports untimed response verification, descriptive saved-result comparison and advisory paired regression analysis. Trace replay remains planned.
-
-- Set up an existing Spring Boot project with `spe init`, then check its dependencies with `spe doctor`. [Try it on Spring’s REST guide](docs/STUDY.md#onboard-an-existing-spring-application)
-- Compare a batch program with `spe study` using frozen stdin, a verified output digest and elapsed or CPU time per fresh process. [Run the C++ lookup example](docs/STUDY.md#compare-a-command-workload)
-- Compare two Git commits with `spe study --baseline main --candidate HEAD`. SPE builds each revision, starts fresh instances and reports the paired change. Add `--diagnose` to inspect PostgreSQL query plans or sample a supported native Linux service after a regression. [Local-process example](docs/STUDY.md#try-a-controlled-regression) · [Spring Boot and PostgreSQL example](docs/STUDY.md#compare-a-compose-application) · [Native CPU setup](docs/STUDY.md#diagnose-cpu-in-a-native-http-service)
-- Run GET and HEAD with connection reuse. POST, PUT, PATCH, and DELETE use a fresh connection for each write and default to one request. POST, PUT, and PATCH accept a private binary payload up to 64 KiB. [HTTP methods and bodies](docs/USAGE.md#http-methods-and-request-bodies)
-- Set a target arrival rate and duration with `--rate` and `--duration-ms`. The runner measures dispatch delay and counts arrivals missed under overload. [Fixed-rate scheduling](docs/USAGE.md#fixed-rate-scheduling)
-- Run two weighted GET paths on one origin and see throughput, latency and missed arrivals for each path. [Endpoint mixes](docs/USAGE.md#two-endpoint-workloads)
-- Test authenticated endpoints with verified HTTPS, optional custom CA trust, and headers loaded from a private file. Reports omit header values and retain the target URL, including its query.
-- Record throughput, mean latency, and nearest-rank p50, p95, and p99 in versioned JSON. Request counts distinguish successes, failures, cancellations, and requests that never started.
-- Compare one or more compatible saved runs per version with `spe compare`. It reports percentage changes and run-to-run variation. Failed or incomplete runs produce diagnostics without performance deltas.
-
-## Platforms
-
-| Platform | Verification |
-| --- | --- |
-| macOS arm64 | Homebrew source installation tested on macOS 15 and 26. |
-| Linux arm64 | Release and ASan/UBSan tests passed on Ubuntu 24.04 in Docker. |
-| Linux x86-64 | GitHub Actions runs Release and ASan/UBSan tests on Ubuntu 24.04. |
-| Windows | Unsupported. |
-
-Building requires a C++20 compiler, CMake 3.24+, and libcurl 7.85+ with asynchronous DNS. HTTPS requires TLS support in libcurl. Linux also requires OpenSSL Crypto development files. Tests use Python 3.10+ and the OpenSSL CLI.
-
-## Run and compare
-
-From the repository root, build the CLI and start the included loopback HTTP service in one terminal.
+With `spe` on your PATH, run this from the SPE checkout to reproduce the PostgreSQL verdict and its unchanged control. Both commands read the archived observations offline. On a Homebrew install, the same archive is available at `$(brew --prefix spe)/share/spe/automated-diagnosis-linux.tar.gz`.
 
 ```sh
-cmake -S . -B build/release -DCMAKE_BUILD_TYPE=Release
-cmake --build build/release --parallel 2
-ctest --test-dir build/release --output-on-failure
-python3 tests/http_server.py --port 8080
+evidence=benchmarks/evidence/automated-diagnosis-linux.tar.gz
+replay_dir=$(mktemp -d)
+tar -xzf "$evidence" -C "$replay_dir"
+spe analyze "$replay_dir/automated-diagnosis/postgres/regression/manifest.json"
+spe analyze "$replay_dir/automated-diagnosis/postgres/control/manifest.json"
 ```
 
-In a second terminal at the repository root, run two measurements against the same service. Each invocation of this example creates a fresh results directory.
+The first report gives a **+462.5% median paired latency change** with an interval of **+379.8% to +566.9%**. The second reports an inconclusive comparison. [Recorded report](docs/reports/postgresql-order-lookup.md) · [Archive checksums and native CPU replay instructions](docs/STUDY.md#replay-the-measured-examples)
 
-```sh
-results=$(mktemp -d build/example.XXXXXX)
-for version in baseline candidate; do
-  build/release/spe http://127.0.0.1:8080/ok \
-    --requests 100 --concurrency 4 --timeout-ms 1000 \
-    --json "$results/$version.json" || break
-done
-build/release/spe compare "$results/baseline.json" "$results/candidate.json"
-```
-
-This is an unchanged-service control. Both labels refer to the same code, so the observed difference illustrates run-to-run variation. To measure a code change, run the baseline, replace the service with the candidate at the same address, and repeat the workload. Stop the example service with Ctrl-C.
-
-## Interpreting results
-
-The default closed-loop workload refills each client slot on completion, so the offered load falls as responses slow down. A fixed-rate workload schedules arrivals independently. Check delivered and missed counts before interpreting its latency percentiles. Latency is measured at the client and includes connection setup when needed.
-
-In controlled Spring Petclinic experiments, SPE and k6 both observed a slowdown when the service added a 5 ms delay. Removing a redundant owner lookup produced a much smaller difference that unchanged-code variation could explain. The historical saved results provide descriptive differences. New prespecified experiments with native preflights can use paired regression analysis. [Experiment results and controls](docs/VALIDATION.md#executed-local-timing-observations)
-
-## Documentation
-
-- Build options, authentication, CLI flags, and result fields — [Usage reference](docs/USAGE.md)
-- Petclinic setup, k6 comparisons, and recorded findings — [Measurement validation](docs/VALIDATION.md)
-- Paired regression analysis, held-out false-alarm and detection measurements — [Method](docs/REGRESSION.md) · [Results](benchmarks/oss/DETECTOR-RESULTS.md)
-- Sampled application CPU per successful request, source locations, and controlled recovery — [Differential CPU study](benchmarks/cpu-profile/README.md)
-- Federated search and Git repository reads on pinned application releases — [Meilisearch and Gitea benchmarks](benchmarks/oss/README.md)
-- The event loop, connection handling, and measurement boundaries — [Architecture](docs/ARCHITECTURE.md)
-- Work in progress and planned milestones — [Roadmap](docs/ROADMAP.md)
+To collect fresh measurements, the local example compares a Python service before and after a 12 ms delay, then runs the same commit on both sides. The Spring walkthrough shows how to run `spe init`, review the generated build and launch commands, check prerequisites with `spe doctor` and start a study. Live studies execute trusted application code with your permissions. [Run the local example](docs/STUDY.md#try-a-controlled-regression) · [Compare two pinned Spring revisions](docs/DEVELOPER-PREVIEW.md#run-your-first-study)
 
 ## License
 
-Systems Performance Engine is licensed under the [Apache License 2.0](LICENSE). The vendored nlohmann/json header retains its [MIT license](third_party/nlohmann/LICENSE.MIT). The Spring Petclinic benchmark patches retain the [upstream attribution](benchmarks/petclinic/NOTICE.txt) and [Petclinic license](benchmarks/petclinic/PETCLINIC-LICENSE.txt).
+SPE is licensed under [Apache 2.0](LICENSE). The vendored nlohmann/json header retains its [MIT license](third_party/nlohmann/LICENSE.MIT). The Spring Petclinic patches retain the [upstream attribution](benchmarks/petclinic/NOTICE.txt) and [Petclinic license](benchmarks/petclinic/PETCLINIC-LICENSE.txt).
